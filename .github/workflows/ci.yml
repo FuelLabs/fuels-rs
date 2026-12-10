@@ -28,7 +28,7 @@ env:
 
 jobs:
   setup-test-projects:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - name: Install toolchain
@@ -71,7 +71,7 @@ jobs:
             e2e/sway/**/out/*
 
   get-workspace-members:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       members: ${{ steps.set-members.outputs.members }}
     steps:
@@ -86,7 +86,7 @@ jobs:
           echo "members=$members" >> $GITHUB_OUTPUT
 
   verify-rust-version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       # Ensure CI is using the same minimum toolchain specified in fuels Cargo.toml
@@ -101,7 +101,7 @@ jobs:
   # Fetch Fuel Core and upload as artifact, useful when we build the core from a
   # revision so that we can repeat flaky tests without rebuilding the core.
   fetch-fuel-core:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -134,7 +134,7 @@ jobs:
 
   # Ensure workspace is publishable
   publish-crates-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -157,7 +157,7 @@ jobs:
       - get-workspace-members
       - publish-crates-check
       - fetch-fuel-core
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         cargo_command: [ check ]
@@ -280,7 +280,7 @@ jobs:
       - publish-crates-check
     # Only do this job if publishing a release
     if: github.event_name == 'release' && github.event.action == 'published'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
