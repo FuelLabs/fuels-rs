@@ -157,9 +157,11 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
             .filter_map(|input| input.amount())
             .reduce(u64::saturating_add);
 
-        if available_amount.is_some_and(|amount| amount >= required_amount) {
-            return None;
-        }
+        let fake_amount = match available_amount {
+            Some(amount) if amount >= required_amount => return None,
+            Some(amount) => required_amount - amount,
+            None => required_amount.max(1_000_000_000),
+        };
 
         let unique_owners = inputs
             .iter()
@@ -180,7 +182,7 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
         Some(FuelInput::coin_signed(
             Default::default(),
             fake_owner,
-            required_amount.max(1_000_000_000),
+            fake_amount,
             *fee_asset_id,
             TxPointer::default(),
             0,

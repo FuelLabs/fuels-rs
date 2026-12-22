@@ -234,8 +234,9 @@ macro_rules! impl_tx_builder_trait {
                 // fee assets need the exact fee, because their funding is checked again.
                 let consensus_parameters = provider.consensus_parameters().await?;
                 let base_asset_id = consensus_parameters.base_asset_id();
-                let num_witnesses = if self.fee_asset().is_none_or(|asset| asset == *base_asset_id)
-                {
+                let pays_in_base_asset =
+                    self.fee_asset().is_none_or(|asset| asset == *base_asset_id);
+                let num_witnesses = if pays_in_base_asset {
                     self.unresolved_signers.len()
                 } else {
                     self.unresolved_signers
@@ -264,6 +265,11 @@ macro_rules! impl_tx_builder_trait {
                     &provider,
                 )
                 .await?;
+
+                // The build already set the max fee, with the signatures included.
+                if let (false, Some(max_fee)) = (pays_in_base_asset, tx.max_fee()) {
+                    return Ok(max_fee);
+                }
 
                 if tx.is_using_predicates() {
                     tx.estimate_predicates(&provider, None).await?;

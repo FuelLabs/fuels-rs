@@ -499,3 +499,68 @@ async fn coin_outputs_can_exceed_the_inputs_before_funding() -> Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn funding_uses_the_max_fee_of_the_signed_transaction() -> Result<()> {
+    let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let coins = setup_single_asset_coins(signer.address(), FEE_ASSET, 4, 10_000);
+    let provider = setup_provider(coins, 10_000_000, true).await?;
+    let wallet = Wallet::new(signer, provider.clone());
+
+    let mut inputs = wallet
+        .get_asset_inputs_for_amount(FEE_ASSET, 30_000, None)
+        .await?;
+    inputs.truncate(3);
+    let outputs = wallet.get_asset_outputs_for_amount(Address::zeroed(), FEE_ASSET, 1);
+    let mut tb = ScriptTransactionBuilder::prepare_transfer(inputs, outputs, fee_asset_policies());
+    wallet.add_witnesses(&mut tb)?;
+
+    let max_fee = tb.clone().build(&provider).await?.max_fee().unwrap();
+    assert_eq!(tb.estimate_max_fee(&provider).await?, max_fee);
+
+    // One unit more than the three inputs can cover.
+    wallet
+        .adjust_for_fee(&mut tb, u128::from(30_000 - max_fee + 1))
+        .await?;
+    assert_eq!(tb.inputs().len(), 4);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn funding_large_balances_does_not_overflow() -> Result<()> {
+    const UNIT: u64 = 1_000_000_000_000_000_000;
+
+    let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let coins = [
+        setup_single_asset_coins(signer.address(), FEE_ASSET, 1, 10 * UNIT),
+        setup_single_asset_coins(signer.address(), FEE_ASSET, 1, 3 * UNIT),
+    ]
+    .concat();
+    let provider = setup_provider(coins, 1000, true).await?;
+    let wallet = Wallet::new(signer, provider.clone());
+
+    let inputs = wallet
+        .get_asset_inputs_for_amount(FEE_ASSET, 10 * u128::from(UNIT), None)
+        .await?
+        .into_iter()
+        .filter(|input| input.amount() == Some(10 * UNIT))
+        .collect();
+    let tx = CallHandler::<_, _, ()>::new_script_call(
+        return_one(),
+        Ok(vec![]),
+        wallet.clone(),
+        Default::default(),
+    )
+    .with_inputs(inputs)
+    .with_outputs(vec![Output::coin(Address::zeroed(), 11 * UNIT, FEE_ASSET)])
+    .with_tx_policies(fee_asset_policies())
+    .build_tx()
+    .await?;
+    provider
+        .send_transaction_and_await_commit(tx)
+        .await?
+        .check(None)?;
+
+    Ok(())
+}
