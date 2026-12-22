@@ -6,7 +6,11 @@ use fuels::{
     prelude::*,
     programs::calls::{CallHandler, Execution},
     tx::Receipt,
-    types::{coin::Coin, output::Output, transaction::Transaction},
+    types::{
+        coin::Coin,
+        output::Output,
+        transaction::{ScriptTransaction, Transaction},
+    },
 };
 
 const FEE_ASSET: AssetId = AssetId::new([42; 32]);
@@ -417,6 +421,81 @@ async fn funding_covers_custom_coin_outputs() -> Result<()> {
         provider.get_asset_balance(&recipient, &FEE_ASSET).await?,
         2_000
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_balance_that_exactly_covers_the_fee_is_enough() -> Result<()> {
+    async fn build_tx(amount: u64) -> Result<(ScriptTransaction, Provider)> {
+        let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+        let coins = setup_single_asset_coins(signer.address(), FEE_ASSET, 1, amount);
+        let provider = setup_provider(coins, 10_000_000, true).await?;
+        let wallet = Wallet::new(signer, provider.clone());
+
+        let mut tb = ScriptTransactionBuilder::default().with_tx_policies(fee_asset_policies());
+        wallet.add_witnesses(&mut tb)?;
+        wallet.adjust_for_fee(&mut tb, 0).await?;
+
+        Ok((tb.build(&provider).await?, provider))
+    }
+
+    let (tx, _) = build_tx(1_000_000_000).await?;
+    let (tx, provider) = build_tx(tx.max_fee().unwrap()).await?;
+    provider
+        .send_transaction_and_await_commit(tx)
+        .await?
+        .check(None)?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn coin_outputs_can_exceed_the_inputs_before_funding() -> Result<()> {
+    const COIN: u64 = 1_000_000_000;
+
+    let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let base_asset_id = AssetId::zeroed();
+    let coins = [
+        setup_single_asset_coins(signer.address(), FEE_ASSET, 20, COIN),
+        setup_single_asset_coins(signer.address(), base_asset_id, 20, COIN),
+    ]
+    .concat();
+    let provider = setup_provider(coins, 1000, true).await?;
+    let wallet = Wallet::new(signer, provider.clone());
+
+    for (asset_id, tx_policies) in [
+        (FEE_ASSET, fee_asset_policies()),
+        (base_asset_id, TxPolicies::default()),
+    ] {
+        for (num_inputs, amount, tx_policies) in [
+            (0, COIN + 1, tx_policies),
+            (1, COIN + 1, tx_policies),
+            (1, COIN, tx_policies.with_tip(50)),
+        ] {
+            let inputs = wallet
+                .get_asset_inputs_for_amount(asset_id, 1, None)
+                .await?
+                .into_iter()
+                .take(num_inputs)
+                .collect();
+            let tx = CallHandler::<_, _, ()>::new_script_call(
+                return_one(),
+                Ok(vec![]),
+                wallet.clone(),
+                Default::default(),
+            )
+            .with_inputs(inputs)
+            .with_outputs(vec![Output::coin(Address::zeroed(), amount, asset_id)])
+            .with_tx_policies(tx_policies)
+            .build_tx()
+            .await?;
+            provider
+                .send_transaction_and_await_commit(tx)
+                .await?
+                .check(None)?;
+        }
+    }
 
     Ok(())
 }

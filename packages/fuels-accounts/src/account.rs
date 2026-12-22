@@ -8,7 +8,7 @@ use fuels_core::types::{
     coin::Coin,
     coin_type::CoinType,
     coin_type_id::CoinTypeId,
-    errors::{Context, Result},
+    errors::{Context, Result, error},
     input::Input,
     message::Message,
     transaction::{Transaction, TxPolicies},
@@ -170,12 +170,19 @@ pub trait ViewOnlyAccount: Send + Sync {
                     format!("failed to get fee asset ({fee_asset_id}) inputs with amount: `{missing_amount}`")
                 })?;
 
+            let added_inputs = !new_inputs.is_empty();
             tb.inputs_mut().extend(new_inputs);
 
             // The new inputs raise the fee. Check again if they still cover it, except for the base
             // asset, where the extra estimate would slow down every transaction.
-            if fee_asset_id == *base_asset_id || tb.inputs().len() >= max_inputs {
+            if fee_asset_id == *base_asset_id {
                 break;
+            }
+            if !added_inputs || tb.inputs().len() > max_inputs {
+                return Err(error!(
+                    Other,
+                    "can't cover the fee in the fee asset ({fee_asset_id}) with at most {max_inputs} inputs"
+                ));
             }
         }
 

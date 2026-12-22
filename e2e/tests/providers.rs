@@ -539,7 +539,7 @@ async fn test_gas_errors() -> Result<()> {
         .await
         .expect_err("should error");
 
-    let expected = "Response errors; Validity(InsufficientFeeAmount";
+    let expected = "the target cannot be met due to insufficient coins available";
     assert!(response.to_string().contains(expected));
 
     Ok(())

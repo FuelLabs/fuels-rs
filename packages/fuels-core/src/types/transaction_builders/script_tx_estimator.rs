@@ -2,8 +2,8 @@ use std::iter::repeat_n;
 
 use fuel_crypto::Signature;
 use fuel_tx::{
-    AssetId, Chargeable, ConsensusParameters, Input as FuelInput, TxPointer, Witness,
-    field::{Inputs, Outputs, ScriptGasLimit, WitnessLimit, Witnesses},
+    AssetId, Chargeable, ConsensusParameters, Input as FuelInput, Output, TxPointer, Witness,
+    field::{Inputs, MaxFeeLimit, Outputs, ScriptGasLimit, WitnessLimit, Witnesses},
     input::coin::{CoinPredicate, CoinSigned},
 };
 use itertools::Itertools;
@@ -115,8 +115,17 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
         let base_asset_id = consensus_params.base_asset_id();
         let fee_asset_id = tx.fee_asset_id(base_asset_id)?;
 
+        // The inputs also have to cover the coin outputs and the max fee, or the dry run fails.
+        let coin_outputs = tx.outputs().iter().filter_map(|output| match output {
+            Output::Coin {
+                amount, asset_id, ..
+            } if *asset_id == fee_asset_id => Some(*amount),
+            _ => None,
+        });
+        let required_amount = coin_outputs.fold(tx.max_fee_limit(), u64::saturating_add);
+
         if let Some(fake_input) =
-            Self::needs_fake_fee_input(tx.inputs(), &fee_asset_id, base_asset_id)
+            Self::needs_fake_fee_input(tx.inputs(), required_amount, &fee_asset_id, base_asset_id)
         {
             tx.inputs_mut().push(fake_input);
 
@@ -130,23 +139,25 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
 
     fn needs_fake_fee_input(
         inputs: &[FuelInput],
+        required_amount: u64,
         fee_asset_id: &AssetId,
         base_asset_id: &AssetId,
     ) -> Option<fuel_tx::Input> {
-        let has_fee_asset = inputs.iter().any(|i| match i {
-            FuelInput::CoinSigned(CoinSigned { asset_id, .. })
-            | FuelInput::CoinPredicate(CoinPredicate { asset_id, .. })
-                if asset_id == fee_asset_id =>
-            {
-                true
-            }
-            FuelInput::MessageCoinSigned(_) | FuelInput::MessageCoinPredicate(_) => {
-                fee_asset_id == base_asset_id
-            }
-            _ => false,
-        });
+        let available_amount = inputs
+            .iter()
+            .filter(|input| {
+                matches!(
+                    input,
+                    FuelInput::CoinSigned(_)
+                        | FuelInput::CoinPredicate(_)
+                        | FuelInput::MessageCoinSigned(_)
+                        | FuelInput::MessageCoinPredicate(_)
+                ) && input.asset_id(base_asset_id) == Some(fee_asset_id)
+            })
+            .filter_map(|input| input.amount())
+            .reduce(u64::saturating_add);
 
-        if has_fee_asset {
+        if available_amount.is_some_and(|amount| amount >= required_amount) {
             return None;
         }
 
@@ -169,7 +180,7 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
         Some(FuelInput::coin_signed(
             Default::default(),
             fake_owner,
-            1_000_000_000,
+            required_amount.max(1_000_000_000),
             *fee_asset_id,
             TxPointer::default(),
             0,

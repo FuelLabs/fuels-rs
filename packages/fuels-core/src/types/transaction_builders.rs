@@ -229,11 +229,32 @@ macro_rules! impl_tx_builder_trait {
                     .with_build_strategy(Self::Strategy::NoSignatures);
 
                 // Add a temporary witness for every `Signer` to include them in the fee
-                // estimation.
+                // estimation. The build below already counts the owners of signed inputs. Counting
+                // them twice leaves room for the inputs that funding adds in the base asset. Other
+                // fee assets need the exact fee, because their funding is checked again.
+                let consensus_parameters = provider.consensus_parameters().await?;
+                let base_asset_id = consensus_parameters.base_asset_id();
+                let num_witnesses = if self.fee_asset().is_none_or(|asset| asset == *base_asset_id)
+                {
+                    self.unresolved_signers.len()
+                } else {
+                    self.unresolved_signers
+                        .iter()
+                        .filter(|signer| {
+                            !self.inputs.iter().any(|input| {
+                                matches!(
+                                    input,
+                                    Input::ResourceSigned { resource }
+                                        if resource.owner() == Some(&signer.address())
+                                )
+                            })
+                        })
+                        .count()
+                };
                 let witness: Witness = Signature::default().as_ref().into();
                 fee_estimation_tb
                     .witnesses_mut()
-                    .extend(repeat(witness).take(self.unresolved_signers.len()));
+                    .extend(repeat(witness).take(num_witnesses));
 
                 // Temporarily enable burning to avoid errors when calculating the fee.
                 let fee_estimation_tb = fee_estimation_tb.enable_burn(true);
@@ -247,8 +268,6 @@ macro_rules! impl_tx_builder_trait {
                 if tx.is_using_predicates() {
                     tx.estimate_predicates(&provider, None).await?;
                 }
-
-                let consensus_parameters = provider.consensus_parameters().await?;
 
                 let gas_price = $crate::types::transaction_builders::estimate_fee_gas_price(
                     &tx,
