@@ -90,7 +90,7 @@ google-cloud-kms = { version = "0.6", default-features = false }
 aws-config = { version = "1", default-features = false }
 aws-sdk-kms = { version = "1", default-features = false }
 testcontainers = { version = "0.23", default-features = false }
-k256 = { version = "0.13", default-features = false }
+k256 = { version = "0.14", default-features = false }
 
 # Dependencies from the `fuel-core` repository:
 fuel-core = { version = "0.48.3", default-features = false, features = [
@@ -103,13 +103,13 @@ fuel-core-services = { version = "0.48.3", default-features = false }
 fuel-core-types = { version = "0.48.3", default-features = false }
 
 # Dependencies from the `fuel-vm` repository:
-fuel-asm = { version = "0.66.4" }
-fuel-crypto = { version = "0.66.4" }
-fuel-merkle = { version = "0.66.4" }
-fuel-storage = { version = "0.66.4" }
-fuel-tx = { version = "0.66.4" }
-fuel-types = { version = "0.66.4" }
-fuel-vm = { version = "0.66.4" }
+fuel-asm = { version = "0.67.0" }
+fuel-crypto = { version = "0.67.0" }
+fuel-merkle = { version = "0.67.0" }
+fuel-storage = { version = "0.67.0" }
+fuel-tx = { version = "0.67.0" }
+fuel-types = { version = "0.67.0" }
+fuel-vm = { version = "0.67.0" }
 
 # Workspace projects
 fuels = { version = "0.77.0", path = "./packages/fuels", default-features = false }
@@ -120,3 +120,12 @@ fuels-macros = { version = "0.77.0", path = "./packages/fuels-macros", default-f
 fuels-programs = { version = "0.77.0", path = "./packages/fuels-programs", default-features = false }
 fuels-test-helpers = { version = "0.77.0", path = "./packages/fuels-test-helpers", default-features = false }
 versions-replacer = { version = "0.77.0", path = "./scripts/versions-replacer", default-features = false }
+
+# TODO: remove once a `fuel-core` release supports fee assets.
+[patch.crates-io]
+fuel-core = { git = "https://github.com/FuelLabs/fuel-core", rev = "adbc621150a42c198ffd00563fb5082203b87f2c" }
+fuel-core-chain-config = { git = "https://github.com/FuelLabs/fuel-core", rev = "adbc621150a42c198ffd00563fb5082203b87f2c" }
+fuel-core-client = { git = "https://github.com/FuelLabs/fuel-core", rev = "adbc621150a42c198ffd00563fb5082203b87f2c" }
+fuel-core-poa = { git = "https://github.com/FuelLabs/fuel-core", rev = "adbc621150a42c198ffd00563fb5082203b87f2c" }
+fuel-core-services = { git = "https://github.com/FuelLabs/fuel-core", rev = "adbc621150a42c198ffd00563fb5082203b87f2c" }
+fuel-core-types = { git = "https://github.com/FuelLabs/fuel-core", rev = "adbc621150a42c198ffd00563fb5082203b87f2c" }
