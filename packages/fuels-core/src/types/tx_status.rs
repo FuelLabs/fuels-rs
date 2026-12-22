@@ -23,6 +23,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct Success {
     pub receipts: Arc<Vec<Receipt>>,
+    /// In the smallest units of the asset that `Transaction::fee_asset_id` returns.
     pub total_fee: u64,
     pub total_gas: u64,
 }
@@ -37,6 +38,7 @@ pub struct Failure {
     pub reason: String,
     pub receipts: Arc<Vec<Receipt>>,
     pub revert_id: Option<u64>,
+    /// In the smallest units of the asset that `Transaction::fee_asset_id` returns.
     pub total_fee: u64,
     pub total_gas: u64,
 }

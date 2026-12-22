@@ -145,17 +145,24 @@ pub trait ViewOnlyAccount: Send + Sync {
         // The change output selects the fee asset, so it has to be there for the fee estimation.
         add_change_if_needed(tb, self.address(), fee_asset_id);
 
-        let (fee_assets, available_amount) =
-            available_fee_assets_and_amount(tb, &fee_asset_id, base_asset_id);
-        let missing_amount = calculate_missing_fee_asset_amount(
-            tb,
-            available_amount,
-            used_fee_asset_amount,
-            provider,
-        )
-        .await?;
+        let max_inputs = usize::from(consensus_parameters.tx_params().max_inputs());
+        loop {
+            let (fee_assets, available_amount) =
+                available_fee_assets_and_amount(tb, &fee_asset_id, base_asset_id);
+            let missing_amount = calculate_missing_fee_asset_amount(
+                tb,
+                available_amount,
+                used_fee_asset_amount,
+                &fee_asset_id,
+                base_asset_id,
+                provider,
+            )
+            .await?;
 
-        if missing_amount > 0 {
+            if missing_amount == 0 {
+                break;
+            }
+
             let new_inputs = self
                 .get_asset_inputs_for_amount(fee_asset_id, missing_amount, Some(fee_assets))
                 .await
@@ -164,7 +171,13 @@ pub trait ViewOnlyAccount: Send + Sync {
                 })?;
 
             tb.inputs_mut().extend(new_inputs);
-        };
+
+            // The new inputs raise the fee. Check again if they still cover it, except for the base
+            // asset, where the extra estimate would slow down every transaction.
+            if fee_asset_id == *base_asset_id || tb.inputs().len() >= max_inputs {
+                break;
+            }
+        }
 
         Ok(())
     }
@@ -313,6 +326,7 @@ pub trait Account: ViewOnlyAccount {
 
         let mut tb = ScriptTransactionBuilder::prepare_message_to_output(
             to,
+            self.address(),
             amount,
             inputs,
             tx_policies,

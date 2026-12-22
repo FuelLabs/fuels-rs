@@ -1,11 +1,12 @@
 use std::time::Duration;
 
+use fuel_asm::{RegId, op};
 use fuels::{
-    accounts::signers::private_key::PrivateKeySigner,
+    accounts::{predicate::Predicate, signers::private_key::PrivateKeySigner},
     prelude::*,
-    programs::calls::Execution,
+    programs::calls::{CallHandler, Execution},
     tx::Receipt,
-    types::{coin::Coin, transaction::Transaction},
+    types::{coin::Coin, output::Output, transaction::Transaction},
 };
 
 const FEE_ASSET: AssetId = AssetId::new([42; 32]);
@@ -20,14 +21,26 @@ abigen!(Contract(
 async fn setup_wallets(enable_fee_assets: bool) -> Result<(Wallet, Wallet)> {
     let base_signer = PrivateKeySigner::random(&mut rand::thread_rng());
     let fee_asset_signer = PrivateKeySigner::random(&mut rand::thread_rng());
-    let coins: Vec<Coin> = [
+    let coins = [
         setup_single_asset_coins(base_signer.address(), AssetId::zeroed(), 5, 1_000_000_000),
         setup_single_asset_coins(fee_asset_signer.address(), FEE_ASSET, 5, 1_000_000_000),
     ]
     .concat();
+    let provider = setup_provider(coins, 1000, enable_fee_assets).await?;
 
+    Ok((
+        Wallet::new(base_signer, provider.clone()),
+        Wallet::new(fee_asset_signer, provider),
+    ))
+}
+
+async fn setup_provider(
+    coins: Vec<Coin>,
+    starting_gas_price: u64,
+    enable_fee_assets: bool,
+) -> Result<Provider> {
     let mut node_config = NodeConfig {
-        starting_gas_price: 1000,
+        starting_gas_price,
         ..NodeConfig::default()
     };
     if enable_fee_assets {
@@ -48,10 +61,11 @@ async fn setup_wallets(enable_fee_assets: bool) -> Result<(Wallet, Wallet)> {
         .expect("the node quotes the fee asset");
     }
 
-    Ok((
-        Wallet::new(base_signer, provider.clone()),
-        Wallet::new(fee_asset_signer, provider),
-    ))
+    Ok(provider)
+}
+
+fn return_one() -> Vec<u8> {
+    op::ret(RegId::ONE).to_bytes().to_vec()
 }
 
 fn fee_asset_policies() -> TxPolicies {
@@ -224,6 +238,166 @@ async fn unsupported_fee_assets_are_rejected() -> Result<()> {
     assert!(
         err.to_string().contains("only script transactions"),
         "{err}"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdrawals_return_the_change_to_the_sender() -> Result<()> {
+    let (base_wallet, wallet) = setup_wallets(true).await?;
+    let base_asset_id = AssetId::zeroed();
+    let recipient = Address::from([7; 32]);
+
+    base_wallet
+        .transfer(wallet.address(), 500, base_asset_id, TxPolicies::default())
+        .await?;
+    wallet
+        .withdraw_to_base_layer(recipient, 300, fee_asset_policies())
+        .await?;
+    assert_eq!(wallet.get_asset_balance(&base_asset_id).await?, 200);
+
+    let balance = base_wallet.get_asset_balance(&base_asset_id).await?;
+    let withdrawal = base_wallet
+        .withdraw_to_base_layer(recipient, 300, TxPolicies::default())
+        .await?;
+    assert_eq!(
+        base_wallet.get_asset_balance(&base_asset_id).await?,
+        balance - 300 - u128::from(withdrawal.tx_status.total_fee)
+    );
+    assert!(withdrawal.tx_status.receipts.iter().any(
+        |receipt| matches!(receipt, Receipt::MessageOut { recipient: r, .. } if *r == recipient)
+    ));
+
+    let on_fuel = wallet
+        .provider()
+        .get_asset_balance(&recipient, &base_asset_id)
+        .await?;
+    assert_eq!(on_fuel, 0);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn funding_covers_an_explicit_max_fee() -> Result<()> {
+    let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let base_asset_id = AssetId::zeroed();
+    let coins = [
+        setup_single_asset_coins(signer.address(), FEE_ASSET, 10, 1_000),
+        setup_single_asset_coins(signer.address(), base_asset_id, 10, 1_000),
+    ]
+    .concat();
+    let provider = setup_provider(coins, 1000, true).await?;
+    let wallet = Wallet::new(signer, provider);
+
+    for (asset_id, tx_policies) in [
+        (FEE_ASSET, fee_asset_policies()),
+        (base_asset_id, TxPolicies::default()),
+    ] {
+        wallet
+            .transfer(
+                Address::zeroed(),
+                1,
+                asset_id,
+                tx_policies.with_max_fee(4_000),
+            )
+            .await?;
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn funding_covers_the_cost_of_the_added_inputs() -> Result<()> {
+    let mut predicate = Predicate::from_code(return_one());
+    let coins = setup_single_asset_coins(predicate.address(), FEE_ASSET, 20, 200);
+    let provider = setup_provider(coins, 10_000_000, true).await?;
+    predicate.set_provider(provider.clone());
+
+    // The node picks the coins at random, so try more than once.
+    for _ in 0..10 {
+        let mut tb = ScriptTransactionBuilder::default().with_tx_policies(fee_asset_policies());
+        predicate.adjust_for_fee(&mut tb, 0).await?;
+        let tx = tb.build(&provider).await?;
+
+        let funded: u64 = tx.inputs().iter().filter_map(|input| input.amount()).sum();
+        assert!(funded >= tx.max_fee().unwrap());
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn max_fee_covers_the_signed_transaction() -> Result<()> {
+    let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let coins = setup_single_asset_coins(signer.address(), FEE_ASSET, 3, 1_000);
+    let provider = setup_provider(coins, 10_000_000, true).await?;
+    let wallet = Wallet::new(signer, provider.clone());
+
+    let inputs = wallet
+        .get_asset_inputs_for_amount(FEE_ASSET, 3_000, None)
+        .await?;
+    assert_eq!(inputs.len(), 3);
+    let outputs = wallet.get_asset_outputs_for_amount(Address::zeroed(), FEE_ASSET, 1);
+    let mut tb = ScriptTransactionBuilder::prepare_transfer(inputs, outputs, fee_asset_policies());
+    wallet.add_witnesses(&mut tb)?;
+    let tx = tb.build(&provider).await?;
+
+    let gas_price = provider.fee_asset_quotes(5).await?[0].gas_price;
+    let fee = tx
+        .fee_checked_from_tx(&provider.consensus_parameters().await?, gas_price)
+        .unwrap();
+    assert!(tx.max_fee().unwrap() >= fee.max_fee());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn funding_covers_custom_coin_outputs() -> Result<()> {
+    let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let base_signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let coins = [
+        setup_single_asset_coins(signer.address(), FEE_ASSET, 10, 1_000),
+        setup_single_asset_coins(base_signer.address(), AssetId::zeroed(), 5, 1_000_000_000),
+    ]
+    .concat();
+    let provider = setup_provider(coins, 1000, true).await?;
+    let wallet = Wallet::new(signer, provider.clone());
+    let contract_id = deploy_contract(&Wallet::new(base_signer, provider.clone())).await?;
+
+    let recipient = Address::from([7; 32]);
+    let output = Output::coin(recipient, 1_000, FEE_ASSET);
+
+    let inputs = wallet
+        .get_asset_inputs_for_amount(FEE_ASSET, 1_000, None)
+        .await?;
+    let tx = CallHandler::<_, _, ()>::new_script_call(
+        return_one(),
+        Ok(vec![]),
+        wallet.clone(),
+        Default::default(),
+    )
+    .with_inputs(inputs)
+    .with_outputs(vec![output])
+    .with_tx_policies(fee_asset_policies())
+    .build_tx()
+    .await?;
+    provider
+        .send_transaction_and_await_commit(tx)
+        .await?
+        .check(None)?;
+
+    MyContract::new(contract_id, wallet.clone())
+        .methods()
+        .get_msg_amount()
+        .with_outputs(vec![output])
+        .with_tx_policies(fee_asset_policies())
+        .call()
+        .await?;
+
+    assert_eq!(
+        provider.get_asset_balance(&recipient, &FEE_ASSET).await?,
+        2_000
     );
 
     Ok(())

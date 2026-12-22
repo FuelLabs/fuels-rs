@@ -209,6 +209,14 @@ impl TxPolicies {
     pub fn fee_asset(&self) -> Option<AssetId> {
         self.fee_asset
     }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn without_fee_asset(mut self) -> Self {
+        self.fee_asset = None;
+        self.tip = None;
+        self.max_fee = None;
+        self
+    }
 }
 
 use fuel_tx::field::{BytecodeWitnessIndex, Salt, StorageSlots};

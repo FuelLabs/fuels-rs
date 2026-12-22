@@ -82,7 +82,11 @@ pub(crate) async fn build_with_tb(
     let used_fee_asset_amount = required_asset_amounts
         .iter()
         .find_map(|(asset_id, amount)| (*asset_id == fee_asset_id).then_some(*amount))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        + calls
+            .iter()
+            .map(|call| coin_outputs_amount(&call.outputs, fee_asset_id))
+            .sum::<u128>();
 
     account.add_witnesses(&mut tb)?;
     account
@@ -91,6 +95,21 @@ pub(crate) async fn build_with_tb(
         .context("failed to adjust inputs to cover for missing fee asset")?;
 
     tb.build(account.try_provider()?).await
+}
+
+/// Sums the coin outputs of asset `asset_id`.
+pub(crate) fn coin_outputs_amount(outputs: &[Output], asset_id: AssetId) -> u128 {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            Output::Coin {
+                amount,
+                asset_id: id,
+                ..
+            } if *id == asset_id => Some(u128::from(*amount)),
+            _ => None,
+        })
+        .sum()
 }
 
 /// Compute the length of the calling scripts for the two types of contract calls: those that return

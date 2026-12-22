@@ -166,6 +166,8 @@ pub trait TransactionBuilder: BuildableTransaction + Send + sealed::Sealed {
         &mut self,
         signers: impl IntoIterator<Item = &'a std::sync::Arc<dyn Signer + Send + Sync>>,
     ) -> Result<&mut Self>;
+    /// Returns the max fee of the built transaction: the one set in the transaction policies, or
+    /// an estimate.
     async fn estimate_max_fee(&self, provider: impl DryRunner) -> Result<u64>;
     fn enable_burn(self, enable: bool) -> Self;
     fn with_tx_policies(self, tx_policies: TxPolicies) -> Self;
@@ -218,6 +220,10 @@ macro_rules! impl_tx_builder_trait {
             }
 
             async fn estimate_max_fee(&self, provider: impl DryRunner) -> Result<u64> {
+                if let Some(max_fee) = self.tx_policies.max_fee() {
+                    return Ok(max_fee);
+                }
+
                 let mut fee_estimation_tb = self
                     .clone()
                     .with_build_strategy(Self::Strategy::NoSignatures);
@@ -794,6 +800,8 @@ impl ScriptTransactionBuilder {
         if let Some(max_fee) = self.tx_policies.max_fee() {
             tx.policies_mut().set(PolicyType::MaxFee, Some(max_fee));
         } else {
+            // The size of the witnesses affects the fee. `set_witnesses` replaces the fake ones.
+            script_tx_estimator.add_fake_witnesses(&mut tx);
             Self::set_max_fee_policy(
                 &mut tx,
                 &dry_runner,
@@ -835,8 +843,16 @@ impl ScriptTransactionBuilder {
         Ok(Some(index as u64))
     }
 
-    // The fee asset is left out because reading state doesn't charge a fee.
-    async fn resolve_fuel_tx_for_state_reading(self, dry_runner: impl DryRunner) -> Result<Script> {
+    async fn resolve_fuel_tx_for_state_reading(
+        mut self,
+        dry_runner: impl DryRunner,
+    ) -> Result<Script> {
+        // Reading state doesn't charge a fee, so leave out the fee asset and the amounts in it.
+        let base_asset_id = *dry_runner.consensus_parameters().await?.base_asset_id();
+        if self.fee_asset().is_some_and(|asset| asset != base_asset_id) {
+            self.tx_policies = self.tx_policies.without_fee_asset();
+        }
+
         let predefined_witnesses = self.witnesses.clone();
         let mut script_tx_estimator = self.script_tx_estimator(predefined_witnesses, &dry_runner);
 
@@ -1031,8 +1047,10 @@ impl ScriptTransactionBuilder {
     }
 
     /// Craft a transaction used to transfer funds to the base chain.
+    /// `change_address` is the address on Fuel that gets the base asset left over from `inputs`.
     pub fn prepare_message_to_output(
         to: Address,
+        change_address: Address,
         amount: u64,
         inputs: Vec<Input>,
         tx_policies: TxPolicies,
@@ -1058,7 +1076,7 @@ impl ScriptTransactionBuilder {
         .into_iter()
         .collect();
 
-        let outputs = vec![Output::change(to, 0, base_asset_id)];
+        let outputs = vec![Output::change(change_address, 0, base_asset_id)];
 
         ScriptTransactionBuilder::default()
             .with_tx_policies(tx_policies)
@@ -1846,7 +1864,13 @@ mod tests {
     #[tokio::test]
     async fn fee_asset_needs_a_change_output_unless_reading_state() -> Result<()> {
         let provider = MockDryRunner::default();
-        let tb = fee_asset_script_tb(vec![Output::coin(Address::default(), 1, FEE_ASSET)]);
+        let tb = fee_asset_script_tb(vec![Output::coin(Address::default(), 1, FEE_ASSET)])
+            .with_tx_policies(
+                TxPolicies::default()
+                    .with_fee_asset(FEE_ASSET)
+                    .with_tip(5)
+                    .with_max_fee(5_000_000_000),
+            );
 
         let err = tb.clone().build(&provider).await.unwrap_err();
         assert!(err.to_string().contains("needs a change output"), "{err}");
@@ -1856,6 +1880,9 @@ mod tests {
             .build(&provider)
             .await?;
         assert_eq!(tx.tx.policies().get(PolicyType::FeeAsset), None);
+        // The tip and max fee are amounts of the fee asset, not of the base asset.
+        assert_eq!(tx.tip(), None);
+        assert_eq!(tx.max_fee(), Some(0));
 
         Ok(())
     }

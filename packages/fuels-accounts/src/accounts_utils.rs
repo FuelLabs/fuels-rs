@@ -21,6 +21,8 @@ pub async fn calculate_missing_fee_asset_amount(
     tb: &impl TransactionBuilder,
     available_amount: u128,
     reserved_amount: u128,
+    fee_asset_id: &AssetId,
+    base_asset_id: &AssetId,
     provider: &Provider,
 ) -> Result<u128> {
     let max_fee: u128 = tb.estimate_max_fee(provider).await?.into();
@@ -28,9 +30,9 @@ pub async fn calculate_missing_fee_asset_amount(
     let total_used = max_fee + reserved_amount;
     let missing_amount = if total_used > available_amount {
         total_used - available_amount
-    } else if !is_consuming_utxos(tb) {
-        // A tx needs to have at least 1 spendable input
-        // Enforce a minimum required amount on the fee asset if no other inputs are present
+    } else if !has_input_of(tb, fee_asset_id, base_asset_id) {
+        // A tx needs to have at least 1 spendable input, and the change output of the fee asset
+        // needs an input of the same asset
         1
     } else {
         0
@@ -90,10 +92,13 @@ pub fn split_into_utxo_ids_and_nonces(
         .unwrap_or_default()
 }
 
-fn is_consuming_utxos(tb: &impl TransactionBuilder) -> bool {
-    tb.inputs()
-        .iter()
-        .any(|input| !matches!(input, Input::Contract { .. }))
+fn has_input_of(tb: &impl TransactionBuilder, asset_id: &AssetId, base_asset_id: &AssetId) -> bool {
+    tb.inputs().iter().any(|input| match input {
+        Input::ResourceSigned { resource } | Input::ResourcePredicate { resource, .. } => {
+            resource.asset_id(*base_asset_id) == Some(*asset_id)
+        }
+        Input::Contract { .. } => false,
+    })
 }
 
 pub fn add_change_if_needed(tb: &mut impl TransactionBuilder, address: Address, asset_id: AssetId) {
