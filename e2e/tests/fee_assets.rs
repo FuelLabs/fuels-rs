@@ -310,9 +310,27 @@ async fn funding_covers_an_explicit_max_fee() -> Result<()> {
 #[tokio::test]
 async fn funding_covers_the_cost_of_the_added_inputs() -> Result<()> {
     let mut predicate = Predicate::from_code(return_one());
-    let coins = setup_single_asset_coins(predicate.address(), FEE_ASSET, 20, 200);
+    let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let coins = setup_single_asset_coins(signer.address(), FEE_ASSET, 1, 1_000_000_000);
     let provider = setup_provider(coins, 10_000_000, true).await?;
+    let wallet = Wallet::new(signer, provider.clone());
     predicate.set_provider(provider.clone());
+
+    // One coin covers the fee of an empty transaction, but not the fee of spending that coin too.
+    let gas_price = provider.fee_asset_quotes(5).await?[0].gas_price;
+    let coin = Output::coin(predicate.address(), gas_price / 250_000, FEE_ASSET);
+    let mut tb = ScriptTransactionBuilder::default()
+        .with_tx_policies(fee_asset_policies())
+        .with_outputs(vec![coin; 20]);
+    wallet.add_witnesses(&mut tb)?;
+    wallet
+        .adjust_for_fee(&mut tb, u128::from(20 * gas_price / 250_000))
+        .await?;
+    let tx = tb.build(&provider).await?;
+    provider
+        .send_transaction_and_await_commit(tx)
+        .await?
+        .check(None)?;
 
     // The node picks the coins at random, so try more than once.
     for _ in 0..10 {
