@@ -12,8 +12,8 @@ use itertools::Itertools;
 
 use super::{
     BuildableTransaction, GAS_ESTIMATION_BLOCK_HORIZON, Strategy, TransactionBuilder,
-    UnresolvedWitnessIndexes, generate_missing_witnesses, impl_tx_builder_trait,
-    resolve_fuel_inputs,
+    UnresolvedWitnessIndexes, ensure_base_fee_asset, generate_missing_witnesses,
+    impl_tx_builder_trait, resolve_fuel_inputs,
 };
 use crate::{
     constants::SIGNATURE_WITNESS_SIZE,
@@ -149,6 +149,7 @@ impl BlobTransactionBuilder {
     pub async fn build(mut self, provider: impl DryRunner) -> Result<BlobTransaction> {
         let consensus_parameters = provider.consensus_parameters().await?;
         self.intercept_burn(consensus_parameters.base_asset_id())?;
+        ensure_base_fee_asset(&self.tx_policies, consensus_parameters.base_asset_id())?;
 
         let is_using_predicates = self.is_using_predicates();
 

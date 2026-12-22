@@ -54,7 +54,7 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
     ) -> Result<()> {
         let consensus_params = self.dry_runner.consensus_parameters().await?;
         self.add_fake_witnesses(tx);
-        self.add_fake_coins(tx, &consensus_params);
+        self.add_fake_coins(tx, &consensus_params)?;
         if saturate_variable_outputs {
             self.saturate_with_variable_outputs(tx, &consensus_params);
         }
@@ -107,9 +107,16 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
         *tx.witnesses_mut() = [self.predefined_witnesses.clone(), dry_run_witnesses].concat();
     }
 
-    fn add_fake_coins(&self, tx: &mut fuel_tx::Script, consensus_params: &ConsensusParameters) {
+    fn add_fake_coins(
+        &self,
+        tx: &mut fuel_tx::Script,
+        consensus_params: &ConsensusParameters,
+    ) -> Result<()> {
+        let base_asset_id = consensus_params.base_asset_id();
+        let fee_asset_id = tx.fee_asset_id(base_asset_id)?;
+
         if let Some(fake_input) =
-            Self::needs_fake_base_input(tx.inputs(), consensus_params.base_asset_id())
+            Self::needs_fake_fee_input(tx.inputs(), &fee_asset_id, base_asset_id)
         {
             tx.inputs_mut().push(fake_input);
 
@@ -117,24 +124,29 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
             tx.witnesses_mut().push(Witness::default());
             tx.set_witness_limit(tx.witness_limit() + WITNESS_STATIC_SIZE as u64);
         }
+
+        Ok(())
     }
 
-    fn needs_fake_base_input(
+    fn needs_fake_fee_input(
         inputs: &[FuelInput],
+        fee_asset_id: &AssetId,
         base_asset_id: &AssetId,
     ) -> Option<fuel_tx::Input> {
-        let has_base_asset = inputs.iter().any(|i| match i {
+        let has_fee_asset = inputs.iter().any(|i| match i {
             FuelInput::CoinSigned(CoinSigned { asset_id, .. })
             | FuelInput::CoinPredicate(CoinPredicate { asset_id, .. })
-                if asset_id == base_asset_id =>
+                if asset_id == fee_asset_id =>
             {
                 true
             }
-            FuelInput::MessageCoinSigned(_) | FuelInput::MessageCoinPredicate(_) => true,
+            FuelInput::MessageCoinSigned(_) | FuelInput::MessageCoinPredicate(_) => {
+                fee_asset_id == base_asset_id
+            }
             _ => false,
         });
 
-        if has_base_asset {
+        if has_fee_asset {
             return None;
         }
 
@@ -158,7 +170,7 @@ impl<R: DryRunner> ScriptTxEstimator<R> {
             Default::default(),
             fake_owner,
             1_000_000_000,
-            *base_asset_id,
+            *fee_asset_id,
             TxPointer::default(),
             0,
         ))

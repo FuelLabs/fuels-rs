@@ -17,20 +17,20 @@ pub fn extract_message_nonce(receipts: &[Receipt]) -> Option<Nonce> {
     receipts.iter().find_map(|m| m.nonce()).copied()
 }
 
-pub async fn calculate_missing_base_amount(
+pub async fn calculate_missing_fee_asset_amount(
     tb: &impl TransactionBuilder,
-    available_base_amount: u128,
-    reserved_base_amount: u128,
+    available_amount: u128,
+    reserved_amount: u128,
     provider: &Provider,
 ) -> Result<u128> {
     let max_fee: u128 = tb.estimate_max_fee(provider).await?.into();
 
-    let total_used = max_fee + reserved_base_amount;
-    let missing_amount = if total_used > available_base_amount {
-        total_used - available_base_amount
+    let total_used = max_fee + reserved_amount;
+    let missing_amount = if total_used > available_amount {
+        total_used - available_amount
     } else if !is_consuming_utxos(tb) {
         // A tx needs to have at least 1 spendable input
-        // Enforce a minimum required amount on the base asset if no other inputs are present
+        // Enforce a minimum required amount on the fee asset if no other inputs are present
         1
     } else {
         0
@@ -39,8 +39,9 @@ pub async fn calculate_missing_base_amount(
     Ok(missing_amount)
 }
 
-pub fn available_base_assets_and_amount(
+pub fn available_fee_assets_and_amount(
     tb: &impl TransactionBuilder,
+    fee_asset_id: &AssetId,
     base_asset_id: &AssetId,
 ) -> (Vec<CoinTypeId>, u128) {
     let mut sum = 0u128;
@@ -52,12 +53,12 @@ pub fn available_base_assets_and_amount(
                 | Input::ResourcePredicate { resource, .. } => match resource {
                     CoinType::Coin(Coin {
                         amount, asset_id, ..
-                    }) if asset_id == base_asset_id => {
+                    }) if asset_id == fee_asset_id => {
                         sum += u128::from(*amount);
                         resource.id()
                     }
                     CoinType::Message(message) => {
-                        if message.data.is_empty() {
+                        if fee_asset_id == base_asset_id && message.data.is_empty() {
                             sum += u128::from(message.amount);
 
                             resource.id()
@@ -95,19 +96,14 @@ fn is_consuming_utxos(tb: &impl TransactionBuilder) -> bool {
         .any(|input| !matches!(input, Input::Contract { .. }))
 }
 
-pub fn add_base_change_if_needed(
-    tb: &mut impl TransactionBuilder,
-    address: Address,
-    base_asset_id: AssetId,
-) {
-    let is_base_change_present = tb.outputs().iter().any(|output| {
-        matches!(output , Output::Change { asset_id , .. }
-                                        if *asset_id == base_asset_id)
+pub fn add_change_if_needed(tb: &mut impl TransactionBuilder, address: Address, asset_id: AssetId) {
+    let is_change_present = tb.outputs().iter().any(|output| {
+        matches!(output , Output::Change { asset_id: change_asset_id , .. }
+                                        if *change_asset_id == asset_id)
     });
 
-    if !is_base_change_present {
-        tb.outputs_mut()
-            .push(Output::change(address, 0, base_asset_id));
+    if !is_change_present {
+        tb.outputs_mut().push(Output::change(address, 0, asset_id));
     }
 }
 

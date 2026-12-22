@@ -35,7 +35,7 @@ use fuels_core::{
         chain_info::ChainInfo,
         coin::Coin,
         coin_type::CoinType,
-        errors::Result,
+        errors::{Result, error},
         message::Message,
         message_proof::MessageProof,
         node_info::NodeInfo,
@@ -61,6 +61,8 @@ const NUM_RESULTS_PER_REQUEST: i32 = 100;
 #[derive(Debug, Clone, PartialEq)]
 // ANCHOR: transaction_cost
 pub struct TransactionCost {
+    /// Asset that pays the fee. `gas_price` and `total_fee` are in its smallest units.
+    pub fee_asset_id: AssetId,
     pub gas_price: u64,
     pub metered_bytes_size: u64,
     pub total_fee: u64,
@@ -68,6 +70,17 @@ pub struct TransactionCost {
     pub total_gas: u64,
 }
 // ANCHOR_END: transaction_cost
+
+/// The gas price a node quotes for a fee asset other than the base asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeeAssetQuote {
+    pub asset_id: AssetId,
+    /// Gas price in the smallest units of `asset_id`.
+    pub gas_price: u64,
+    pub rate_numerator: u64,
+    pub rate_denominator: u64,
+    pub announcement_height: u32,
+}
 
 pub(crate) struct ResourceQueries {
     utxos: Vec<UtxoId>,
@@ -408,6 +421,24 @@ impl Provider {
             .uncached_client()
             .estimate_gas_price(block_horizon)
             .await?)
+    }
+
+    /// Returns the gas prices this node quotes for fee assets other than the base asset.
+    /// Needs a node with fee assets enabled.
+    pub async fn fee_asset_quotes(&self, block_horizon: u32) -> Result<Vec<FeeAssetQuote>> {
+        Ok(self
+            .uncached_client()
+            .fee_asset_quotes(block_horizon)
+            .await?
+            .into_iter()
+            .map(|quote| FeeAssetQuote {
+                asset_id: quote.asset_id.into(),
+                gas_price: quote.gas_price.into(),
+                rate_numerator: quote.rate_numerator.into(),
+                rate_denominator: quote.rate_denominator.into(),
+                announcement_height: quote.announcement_height.into(),
+            })
+            .collect())
     }
 
     pub async fn dry_run(&self, tx: impl Transaction) -> Result<TxStatus> {
@@ -804,7 +835,14 @@ impl Provider {
         let block_horizon = block_horizon.unwrap_or(DEFAULT_GAS_ESTIMATION_BLOCK_HORIZON);
         let tolerance = tolerance.unwrap_or(DEFAULT_GAS_ESTIMATION_TOLERANCE);
 
-        let EstimateGasPrice { gas_price, .. } = self.estimate_gas_price(block_horizon).await?;
+        let base_asset_id = *self.consensus_parameters().await?.base_asset_id();
+        let fee_asset_id = tx.fee_asset_id(&base_asset_id)?;
+        let gas_price = if fee_asset_id == base_asset_id {
+            self.estimate_gas_price(block_horizon).await?.gas_price
+        } else {
+            self.estimate_fee_asset_gas_price(fee_asset_id, block_horizon)
+                .await?
+        };
         let tx_status = self.dry_run_opt(tx.clone(), false, None, None).await?;
 
         let total_gas = Self::apply_tolerance(tx_status.total_gas(), tolerance);
@@ -813,6 +851,7 @@ impl Provider {
         let receipts = tx_status.take_receipts();
 
         Ok(TransactionCost {
+            fee_asset_id,
             gas_price,
             metered_bytes_size: tx.metered_bytes_size() as u64,
             total_fee,
@@ -945,6 +984,24 @@ impl DryRunner for Provider {
 
     async fn estimate_gas_price(&self, block_horizon: u32) -> Result<u64> {
         Ok(self.estimate_gas_price(block_horizon).await?.gas_price)
+    }
+
+    async fn estimate_fee_asset_gas_price(
+        &self,
+        asset_id: AssetId,
+        block_horizon: u32,
+    ) -> Result<u64> {
+        self.fee_asset_quotes(block_horizon)
+            .await?
+            .into_iter()
+            .find(|quote| quote.asset_id == asset_id)
+            .map(|quote| quote.gas_price)
+            .ok_or_else(|| {
+                error!(
+                    Provider,
+                    "the node does not quote a gas price for the fee asset `{asset_id}`"
+                )
+            })
     }
 
     async fn consensus_parameters(&self) -> Result<ConsensusParameters> {

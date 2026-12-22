@@ -179,6 +179,8 @@ pub trait TransactionBuilder: BuildableTransaction + Send + sealed::Sealed {
     fn witnesses(&self) -> &Vec<Witness>;
     fn witnesses_mut(&mut self) -> &mut Vec<Witness>;
     fn with_estimation_horizon(self, block_horizon: u32) -> Self;
+    /// The asset set with [`TxPolicies::with_fee_asset`].
+    fn fee_asset(&self) -> Option<AssetId>;
 }
 
 macro_rules! impl_tx_builder_trait {
@@ -242,9 +244,12 @@ macro_rules! impl_tx_builder_trait {
 
                 let consensus_parameters = provider.consensus_parameters().await?;
 
-                let gas_price = provider
-                    .estimate_gas_price(self.gas_price_estimation_block_horizon)
-                    .await?;
+                let gas_price = $crate::types::transaction_builders::estimate_fee_gas_price(
+                    &tx,
+                    &provider,
+                    self.gas_price_estimation_block_horizon,
+                )
+                .await?;
 
                 $crate::types::transaction_builders::estimate_max_fee_w_tolerance(
                     tx.tx,
@@ -308,6 +313,10 @@ macro_rules! impl_tx_builder_trait {
                 self.gas_price_estimation_block_horizon = block_horizon;
 
                 self
+            }
+
+            fn fee_asset(&self) -> Option<$crate::types::AssetId> {
+                self.tx_policies.fee_asset()
             }
         }
 
@@ -444,7 +453,12 @@ macro_rules! impl_tx_builder_trait {
                     wrapper_tx.estimate_predicates(&provider, None).await?;
                 }
 
-                let gas_price = provider.estimate_gas_price(block_horizon).await?;
+                let gas_price = $crate::types::transaction_builders::estimate_fee_gas_price(
+                    &wrapper_tx,
+                    &provider,
+                    block_horizon,
+                )
+                .await?;
                 let consensus_parameters = provider.consensus_parameters().await?;
 
                 let max_fee = $crate::types::transaction_builders::estimate_max_fee_w_tolerance(
@@ -463,6 +477,38 @@ macro_rules! impl_tx_builder_trait {
 }
 
 pub(crate) use impl_tx_builder_trait;
+
+/// Estimates the gas price in the asset that pays the fee of `tx`.
+pub(crate) async fn estimate_fee_gas_price(
+    tx: &impl Transaction,
+    provider: &impl DryRunner,
+    block_horizon: u32,
+) -> Result<u64> {
+    let base_asset_id = *provider.consensus_parameters().await?.base_asset_id();
+    let fee_asset_id = tx.fee_asset_id(&base_asset_id)?;
+
+    if fee_asset_id == base_asset_id {
+        provider.estimate_gas_price(block_horizon).await
+    } else {
+        provider
+            .estimate_fee_asset_gas_price(fee_asset_id, block_horizon)
+            .await
+    }
+}
+
+/// Only script transactions can pay the fee in an asset other than the base asset.
+pub(crate) fn ensure_base_fee_asset(
+    tx_policies: &TxPolicies,
+    base_asset_id: &AssetId,
+) -> Result<()> {
+    match tx_policies.fee_asset() {
+        Some(fee_asset) if fee_asset != *base_asset_id => Err(error_transaction!(
+            Builder,
+            "only script transactions can pay the fee in an asset other than the base asset"
+        )),
+        _ => Ok(()),
+    }
+}
 
 pub(crate) fn estimate_max_fee_w_tolerance<T: Chargeable>(
     tx: T,
@@ -717,11 +763,18 @@ impl ScriptTransactionBuilder {
         let predefined_witnesses = self.witnesses.clone();
         let mut script_tx_estimator = self.script_tx_estimator(predefined_witnesses, &dry_runner);
 
+        let mut policies = self.generate_fuel_policies()?;
+        let base_asset_id = *dry_runner.consensus_parameters().await?.base_asset_id();
+        policies.set(
+            PolicyType::FeeAsset,
+            self.fee_asset_output_index(&base_asset_id)?,
+        );
+
         let mut tx = FuelTransaction::script(
             0, // default value - will be overwritten
             self.script.clone(),
             self.script_data.clone(),
-            self.generate_fuel_policies()?,
+            policies,
             resolve_fuel_inputs(
                 self.inputs.clone(),
                 self.num_witnesses()?,
@@ -756,6 +809,33 @@ impl ScriptTransactionBuilder {
         Ok(tx)
     }
 
+    /// Index of the change output that selects the fee asset, or `None` when the base asset pays.
+    fn fee_asset_output_index(&self, base_asset_id: &AssetId) -> Result<Option<u64>> {
+        let Some(fee_asset) = self
+            .tx_policies
+            .fee_asset()
+            .filter(|asset_id| asset_id != base_asset_id)
+        else {
+            return Ok(None);
+        };
+
+        let index = self
+            .outputs
+            .iter()
+            .position(
+                |output| matches!(output, Output::Change { asset_id, .. } if *asset_id == fee_asset),
+            )
+            .ok_or_else(|| {
+                error_transaction!(
+                    Builder,
+                    "the fee asset `{fee_asset}` needs a change output in the transaction"
+                )
+            })?;
+
+        Ok(Some(index as u64))
+    }
+
+    // The fee asset is left out because reading state doesn't charge a fee.
     async fn resolve_fuel_tx_for_state_reading(self, dry_runner: impl DryRunner) -> Result<Script> {
         let predefined_witnesses = self.witnesses.clone();
         let mut script_tx_estimator = self.script_tx_estimator(predefined_witnesses, &dry_runner);
@@ -1004,6 +1084,7 @@ impl CreateTransactionBuilder {
     pub async fn build(mut self, provider: impl DryRunner) -> Result<CreateTransaction> {
         let consensus_parameters = provider.consensus_parameters().await?;
         self.intercept_burn(consensus_parameters.base_asset_id())?;
+        ensure_base_fee_asset(&self.tx_policies, consensus_parameters.base_asset_id())?;
 
         let is_using_predicates = self.is_using_predicates();
 
@@ -1112,6 +1193,7 @@ impl UploadTransactionBuilder {
     pub async fn build(mut self, provider: impl DryRunner) -> Result<UploadTransaction> {
         let consensus_parameters = provider.consensus_parameters().await?;
         self.intercept_burn(consensus_parameters.base_asset_id())?;
+        ensure_base_fee_asset(&self.tx_policies, consensus_parameters.base_asset_id())?;
 
         let is_using_predicates = self.is_using_predicates();
 
@@ -1231,6 +1313,7 @@ impl UpgradeTransactionBuilder {
     pub async fn build(mut self, provider: impl DryRunner) -> Result<UpgradeTransaction> {
         let consensus_parameters = provider.consensus_parameters().await?;
         self.intercept_burn(consensus_parameters.base_asset_id())?;
+        ensure_base_fee_asset(&self.tx_policies, consensus_parameters.base_asset_id())?;
 
         let is_using_predicates = self.is_using_predicates();
         let tx = match self.build_strategy {
@@ -1629,6 +1712,10 @@ mod tests {
             Ok(0)
         }
 
+        async fn estimate_fee_asset_gas_price(&self, _: AssetId, _: u32) -> Result<u64> {
+            Ok(1_000_000)
+        }
+
         async fn estimate_predicates(
             &self,
             tx: &FuelTransaction,
@@ -1710,6 +1797,88 @@ mod tests {
         assert_eq!(indexes, expected_indexes);
 
         Ok(())
+    }
+
+    const FEE_ASSET: AssetId = AssetId::new([42; 32]);
+
+    fn fee_asset_script_tb(outputs: Vec<Output>) -> ScriptTransactionBuilder {
+        ScriptTransactionBuilder::default()
+            .with_tx_policies(TxPolicies::default().with_fee_asset(FEE_ASSET))
+            .with_outputs(outputs)
+    }
+
+    #[tokio::test]
+    async fn fee_asset_selects_its_change_output_and_gas_price() -> Result<()> {
+        let provider = MockDryRunner::default();
+        let base_asset_id = *provider.c_param.base_asset_id();
+        let owner = Address::default();
+        let outputs = vec![
+            Output::coin(owner, 1, FEE_ASSET),
+            Output::change(owner, 0, base_asset_id),
+            Output::change(owner, 0, FEE_ASSET),
+        ];
+
+        let tb = fee_asset_script_tb(outputs.clone());
+        assert!(tb.estimate_max_fee(&provider).await? > 0);
+        let tx = tb.build(&provider).await?;
+
+        assert_eq!(tx.tx.policies().get(PolicyType::FeeAsset), Some(2));
+        assert_eq!(tx.fee_asset_id(&base_asset_id)?, FEE_ASSET);
+        assert!(tx.max_fee().unwrap() > 0, "uses the fee asset's gas price");
+
+        for tx_policies in [
+            TxPolicies::default(),
+            TxPolicies::default().with_fee_asset(base_asset_id),
+        ] {
+            let tx = fee_asset_script_tb(outputs.clone())
+                .with_tx_policies(tx_policies)
+                .build(&provider)
+                .await?;
+
+            assert_eq!(tx.tx.policies().get(PolicyType::FeeAsset), None);
+            assert_eq!(tx.fee_asset_id(&base_asset_id)?, base_asset_id);
+            assert_eq!(tx.max_fee(), Some(0), "uses the base asset's gas price");
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fee_asset_needs_a_change_output_unless_reading_state() -> Result<()> {
+        let provider = MockDryRunner::default();
+        let tb = fee_asset_script_tb(vec![Output::coin(Address::default(), 1, FEE_ASSET)]);
+
+        let err = tb.clone().build(&provider).await.unwrap_err();
+        assert!(err.to_string().contains("needs a change output"), "{err}");
+
+        let tx = tb
+            .with_build_strategy(ScriptBuildStrategy::StateReadOnly)
+            .build(&provider)
+            .await?;
+        assert_eq!(tx.tx.policies().get(PolicyType::FeeAsset), None);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_scripts_accept_a_fee_asset() {
+        async fn assert_rejected<Tb: TransactionBuilder>(tb: Tb) {
+            let err = tb
+                .with_tx_policies(TxPolicies::default().with_fee_asset(FEE_ASSET))
+                .build(MockDryRunner::default())
+                .await
+                .unwrap_err();
+
+            assert!(
+                err.to_string().contains("only script transactions"),
+                "{err}"
+            );
+        }
+
+        assert_rejected(CreateTransactionBuilder::default()).await;
+        assert_rejected(UploadTransactionBuilder::default()).await;
+        assert_rejected(UpgradeTransactionBuilder::default()).await;
+        assert_rejected(BlobTransactionBuilder::default()).await;
     }
 
     #[tokio::test]

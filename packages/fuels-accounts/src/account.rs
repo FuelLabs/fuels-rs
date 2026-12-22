@@ -20,7 +20,7 @@ use fuels_core::types::{
 
 use crate::{
     accounts_utils::{
-        add_base_change_if_needed, available_base_assets_and_amount, calculate_missing_base_amount,
+        add_change_if_needed, available_fee_assets_and_amount, calculate_missing_fee_asset_amount,
         extract_message_nonce, split_into_utxo_ids_and_nonces,
     },
     provider::{Provider, ResourceFilter},
@@ -125,38 +125,46 @@ pub trait ViewOnlyAccount: Send + Sync {
         excluded_coins: Option<Vec<CoinTypeId>>,
     ) -> Result<Vec<Input>>;
 
-    /// Add base asset inputs to the transaction to cover the estimated fee
-    /// and add a change output for the base asset if needed.
+    /// Add fee asset inputs to the transaction to cover the estimated fee
+    /// and add a change output for the fee asset if needed.
+    /// The fee asset is the base asset unless the transaction policies set another one.
+    /// `used_fee_asset_amount` is the amount of the fee asset that the transaction spends
+    /// regardless of fees.
     /// Requires contract inputs to be at the start of the transactions inputs vec
     /// so that their indexes are retained
     async fn adjust_for_fee<Tb: TransactionBuilder + Sync>(
         &self,
         tb: &mut Tb,
-        used_base_amount: u128,
+        used_fee_asset_amount: u128,
     ) -> Result<()> {
         let provider = self.try_provider()?;
         let consensus_parameters = provider.consensus_parameters().await?;
         let base_asset_id = consensus_parameters.base_asset_id();
-        let (base_assets, base_amount) = available_base_assets_and_amount(tb, base_asset_id);
-        let missing_base_amount =
-            calculate_missing_base_amount(tb, base_amount, used_base_amount, provider).await?;
+        let fee_asset_id = tb.fee_asset().unwrap_or(*base_asset_id);
 
-        if missing_base_amount > 0 {
-            let new_base_inputs = self
-                .get_asset_inputs_for_amount(
-                    *consensus_parameters.base_asset_id(),
-                    missing_base_amount,
-                    Some(base_assets),
-                )
+        // The change output selects the fee asset, so it has to be there for the fee estimation.
+        add_change_if_needed(tb, self.address(), fee_asset_id);
+
+        let (fee_assets, available_amount) =
+            available_fee_assets_and_amount(tb, &fee_asset_id, base_asset_id);
+        let missing_amount = calculate_missing_fee_asset_amount(
+            tb,
+            available_amount,
+            used_fee_asset_amount,
+            provider,
+        )
+        .await?;
+
+        if missing_amount > 0 {
+            let new_inputs = self
+                .get_asset_inputs_for_amount(fee_asset_id, missing_amount, Some(fee_assets))
                 .await
                 .with_context(|| {
-                    format!("failed to get base asset ({base_asset_id}) inputs with amount: `{missing_base_amount}`")
+                    format!("failed to get fee asset ({fee_asset_id}) inputs with amount: `{missing_amount}`")
                 })?;
 
-            tb.inputs_mut().extend(new_base_inputs);
+            tb.inputs_mut().extend(new_inputs);
         };
-
-        add_base_change_if_needed(tb, self.address(), *consensus_parameters.base_asset_id());
 
         Ok(())
     }
@@ -192,14 +200,17 @@ pub trait Account: ViewOnlyAccount {
         self.add_witnesses(&mut tx_builder)?;
 
         let consensus_parameters = provider.consensus_parameters().await?;
-        let used_base_amount = if asset_id == *consensus_parameters.base_asset_id() {
+        let fee_asset_id = tx_policies
+            .fee_asset()
+            .unwrap_or(*consensus_parameters.base_asset_id());
+        let used_fee_asset_amount = if asset_id == fee_asset_id {
             amount.into()
         } else {
             0
         };
-        self.adjust_for_fee(&mut tx_builder, used_base_amount)
+        self.adjust_for_fee(&mut tx_builder, used_fee_asset_amount)
             .await
-            .context("failed to adjust inputs to cover for missing base asset")?;
+            .context("failed to adjust inputs to cover for missing fee asset")?;
 
         let tx = tx_builder.build(provider).await?;
         let tx_id = tx.id(consensus_parameters.chain_id());
@@ -261,16 +272,15 @@ pub trait Account: ViewOnlyAccount {
         );
 
         let consensus_parameters = provider.consensus_parameters().await?;
-        let used_base_amount = if asset_id == *consensus_parameters.base_asset_id() {
-            balance
-        } else {
-            0
-        };
+        let fee_asset_id = tx_policies
+            .fee_asset()
+            .unwrap_or(*consensus_parameters.base_asset_id());
+        let used_fee_asset_amount = if asset_id == fee_asset_id { balance } else { 0 };
 
         self.add_witnesses(&mut tb)?;
-        self.adjust_for_fee(&mut tb, used_base_amount.into())
+        self.adjust_for_fee(&mut tb, used_fee_asset_amount.into())
             .await
-            .context("failed to adjust inputs to cover for missing base asset")?;
+            .context("failed to adjust inputs to cover for missing fee asset")?;
 
         let tx = tb.build(provider).await?;
 
@@ -310,9 +320,16 @@ pub trait Account: ViewOnlyAccount {
         );
 
         self.add_witnesses(&mut tb)?;
-        self.adjust_for_fee(&mut tb, amount.into())
+        let base_asset_id = *consensus_parameters.base_asset_id();
+        let fee_asset_id = tx_policies.fee_asset().unwrap_or(base_asset_id);
+        let used_fee_asset_amount = if fee_asset_id == base_asset_id {
+            amount.into()
+        } else {
+            0
+        };
+        self.adjust_for_fee(&mut tb, used_fee_asset_amount)
             .await
-            .context("failed to adjust inputs to cover for missing base asset")?;
+            .context("failed to adjust inputs to cover for missing fee asset")?;
 
         let tx = tb.build(provider).await?;
         let tx_id = tx.id(consensus_parameters.chain_id());
@@ -365,6 +382,10 @@ mod tests {
         }
 
         async fn estimate_gas_price(&self, _block_header: u32) -> Result<u64> {
+            Ok(0)
+        }
+
+        async fn estimate_fee_asset_gas_price(&self, _: AssetId, _: u32) -> Result<u64> {
             Ok(0)
         }
 

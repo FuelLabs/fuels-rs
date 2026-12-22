@@ -78,16 +78,17 @@ pub(crate) async fn build_with_tb(
     let base_asset_id = *consensus_parameters.base_asset_id();
     let required_asset_amounts = calculate_required_asset_amounts(calls, base_asset_id);
 
-    let used_base_amount = required_asset_amounts
+    let fee_asset_id = tb.fee_asset().unwrap_or(base_asset_id);
+    let used_fee_asset_amount = required_asset_amounts
         .iter()
-        .find_map(|(asset_id, amount)| (*asset_id == base_asset_id).then_some(*amount))
+        .find_map(|(asset_id, amount)| (*asset_id == fee_asset_id).then_some(*amount))
         .unwrap_or_default();
 
     account.add_witnesses(&mut tb)?;
     account
-        .adjust_for_fee(&mut tb, used_base_amount)
+        .adjust_for_fee(&mut tb, used_fee_asset_amount)
         .await
-        .context("failed to adjust inputs to cover for missing base asset")?;
+        .context("failed to adjust inputs to cover for missing fee asset")?;
 
     tb.build(account.try_provider()?).await
 }

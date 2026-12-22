@@ -110,6 +110,7 @@ pub struct TxPolicies {
     max_fee: Option<u64>,
     script_gas_limit: Option<u64>,
     owner: Option<u64>,
+    fee_asset: Option<AssetId>,
 }
 // ANCHOR_END: tx_policies_struct
 
@@ -131,6 +132,7 @@ impl TxPolicies {
             max_fee,
             script_gas_limit,
             owner,
+            fee_asset: None,
         }
     }
 
@@ -195,6 +197,17 @@ impl TxPolicies {
 
     pub fn owner(&self) -> Option<u64> {
         self.owner
+    }
+
+    /// Pays the transaction fee in `fee_asset` instead of the base asset. `tip` and `max_fee` are
+    /// then in the smallest units of `fee_asset`. Only script transactions support this.
+    pub fn with_fee_asset(mut self, fee_asset: AssetId) -> Self {
+        self.fee_asset = Some(fee_asset);
+        self
+    }
+
+    pub fn fee_asset(&self) -> Option<AssetId> {
+        self.fee_asset
     }
 }
 
@@ -267,6 +280,10 @@ pub trait Transaction:
     fn expiration(&self) -> Option<u64>;
 
     fn owner(&self) -> Option<u64>;
+
+    /// The asset that pays the transaction fee. `max_fee`, `tip` and the `total_fee` in the
+    /// transaction's status are in the smallest units of this asset.
+    fn fee_asset_id(&self, base_asset_id: &AssetId) -> Result<AssetId>;
 
     fn metered_bytes_size(&self) -> usize;
 
@@ -450,6 +467,10 @@ macro_rules! impl_tx_wrapper {
 
             fn owner(&self) -> Option<u64> {
                 self.tx.policies().get(PolicyType::Owner)
+            }
+
+            fn fee_asset_id(&self, base_asset_id: &AssetId) -> Result<AssetId> {
+                Ok(Chargeable::fee_asset_id(&self.tx, base_asset_id)?)
             }
 
             fn metered_bytes_size(&self) -> usize {

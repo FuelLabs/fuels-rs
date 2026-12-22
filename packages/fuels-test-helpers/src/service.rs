@@ -93,7 +93,7 @@ impl FuelService {
                 fuel_core::state::historical_rocksdb::StateRewindPolicy::RewindFullRange,
         };
 
-        ServiceConfig {
+        let mut config = ServiceConfig {
             graphql_config: GraphQLConfig {
                 addr: std::net::SocketAddr::new(std::net::Ipv4Addr::new(127, 0, 0, 1).into(), 0),
                 max_queries_depth: 16,
@@ -125,6 +125,10 @@ impl FuelService {
                 ..GasPriceConfig::local_node()
             },
             ..ServiceConfig::local_node()
-        }
+        };
+        config.block_producer.enable_fee_assets = !node_config.fee_asset_rates.is_empty();
+        config.block_producer.fee_asset_rates = node_config.fee_asset_rates;
+
+        config
     }
 }

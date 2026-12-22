@@ -167,7 +167,7 @@ impl Contract<Regular> {
         account
             .adjust_for_fee(&mut tb, 0)
             .await
-            .context("failed to adjust inputs to cover for missing base asset")?;
+            .context("failed to adjust inputs to cover for missing fee asset")?;
 
         let provider = account.try_provider()?;
         let consensus_parameters = provider.consensus_parameters().await?;
