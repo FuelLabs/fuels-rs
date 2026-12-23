@@ -113,6 +113,7 @@ impl FuelService {
                 assemble_tx_estimate_predicates_limit: 5,
                 costs: Default::default(),
                 number_of_threads: 2,
+                off_chain_catch_up_parallel_blocks: std::num::NonZeroUsize::MIN,
             },
             combined_db_config,
             snapshot_reader,
