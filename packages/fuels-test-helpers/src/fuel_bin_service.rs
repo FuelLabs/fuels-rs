@@ -110,6 +110,13 @@ impl ExtendedConfig {
             self.node_config.starting_gas_price
         ));
 
+        if !self.node_config.fee_asset_rates.is_empty() {
+            args.push("--enable-fee-assets".to_string());
+            for (asset_id, rate) in &self.node_config.fee_asset_rates {
+                args.push(format!("--fee-asset-rate={asset_id}={rate}"));
+            }
+        }
+
         Ok(args)
     }
 

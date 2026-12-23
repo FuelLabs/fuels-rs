@@ -183,7 +183,7 @@ impl Executable<Loader> {
         account
             .adjust_for_fee(&mut tb, 0)
             .await
-            .context("failed to adjust inputs to cover for missing base asset")?;
+            .context("failed to adjust inputs to cover for missing fee asset")?;
         account.add_witnesses(&mut tb)?;
 
         let tx = tb.build(provider).await?;

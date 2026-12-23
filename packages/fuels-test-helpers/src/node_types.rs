@@ -1,6 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf, time::Duration};
 
 pub use fuel_core_chain_config::{ChainConfig, StateConfig};
+use fuel_types::AssetId;
 
 #[derive(Clone, Debug)]
 pub enum Trigger {
@@ -50,6 +51,9 @@ pub struct NodeConfig {
     pub silent: bool,
     pub starting_gas_price: u64,
     pub graphql_request_body_bytes_limit: u64,
+    /// Assets other than the base asset that can pay fees, with their price in smallest units per
+    /// smallest unit of the base asset. The node quotes them once it has produced a block.
+    pub fee_asset_rates: BTreeMap<AssetId, NonZeroU64>,
 }
 
 impl Default for NodeConfig {
@@ -65,6 +69,7 @@ impl Default for NodeConfig {
             silent: true,
             starting_gas_price: 1,
             graphql_request_body_bytes_limit: u64::MAX,
+            fee_asset_rates: BTreeMap::new(),
         }
     }
 }
