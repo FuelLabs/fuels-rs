@@ -85,6 +85,43 @@ mod tests {
     }
 
     #[test]
+    fn decoding_as_debug_str() -> Result<()> {
+        // ANCHOR: decoding_as_debug_str
+        use fuels::{
+            core::{codec::ABIDecoder, traits::Parameterize},
+            macros::Parameterize,
+            types::param_types::ParamType,
+        };
+
+        #[derive(Parameterize)]
+        struct MyStruct {
+            field: u64,
+        }
+
+        let bytes: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 101];
+
+        let debug_str =
+            ABIDecoder::default().decode_as_debug_str(&MyStruct::param_type(), bytes)?;
+        assert_eq!(debug_str, "MyStruct { field: 101 }");
+
+        let debug_str = ABIDecoder::default().decode_as_debug_str(&ParamType::U64, bytes)?;
+        assert_eq!(debug_str, "101");
+        // ANCHOR_END: decoding_as_debug_str
+
+        let bytes: &[u8] = &[
+            0, 0, 0, 0, 0, 0, 0, 101, //
+            0, 0, 0, 0, 0, 0, 0, 7,
+        ];
+        let debug_strs = ABIDecoder::default()
+            .decode_multiple_as_debug_str(&[MyStruct::param_type(), ParamType::U64], bytes)?;
+        assert_eq!(debug_strs, vec!["MyStruct { field: 101 }", "7"]);
+
+        let _ = MyStruct { field: 101 }.field;
+
+        Ok(())
+    }
+
+    #[test]
     fn configuring_the_decoder() -> Result<()> {
         // ANCHOR: configuring_the_decoder
 
