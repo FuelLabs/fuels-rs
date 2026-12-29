@@ -25,7 +25,11 @@ pub async fn calculate_missing_fee_asset_amount(
     base_asset_id: &AssetId,
     provider: &Provider,
 ) -> Result<u128> {
-    let max_fee: u128 = tb.estimate_max_fee(provider).await?.into();
+    let max_fee: u128 = match tb.max_fee() {
+        Some(max_fee) => max_fee,
+        None => tb.estimate_max_fee(provider).await?,
+    }
+    .into();
 
     let total_used = max_fee + reserved_amount;
     let missing_amount = if total_used > available_amount {

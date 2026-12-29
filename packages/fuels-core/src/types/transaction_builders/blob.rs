@@ -198,6 +198,7 @@ impl BlobTransactionBuilder {
                 self.gas_price_estimation_block_horizon,
                 is_using_predicates,
                 self.max_fee_estimation_tolerance,
+                None,
             )
             .await?;
         }

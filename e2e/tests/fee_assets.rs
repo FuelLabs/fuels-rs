@@ -5,8 +5,9 @@ use fuels::{
     accounts::{predicate::Predicate, signers::private_key::PrivateKeySigner},
     prelude::*,
     programs::calls::{CallHandler, Execution},
-    tx::Receipt,
+    tx::{ConsensusParameters, FuelTransaction, Receipt},
     types::{
+        DryRun, DryRunner,
         coin::Coin,
         output::Output,
         transaction::{ScriptTransaction, Transaction},
@@ -523,6 +524,60 @@ async fn funding_uses_the_max_fee_of_the_signed_transaction() -> Result<()> {
         .adjust_for_fee(&mut tb, u128::from(30_000 - max_fee + 1))
         .await?;
     assert_eq!(tb.inputs().len(), 4);
+
+    Ok(())
+}
+
+/// A provider whose fee asset gas price went up after funding.
+struct RaisedPrice(Provider);
+
+#[async_trait::async_trait]
+impl DryRunner for RaisedPrice {
+    async fn dry_run(&self, tx: FuelTransaction) -> Result<DryRun> {
+        DryRunner::dry_run(&self.0, tx).await
+    }
+
+    async fn estimate_gas_price(&self, block_horizon: u32) -> Result<u64> {
+        DryRunner::estimate_gas_price(&self.0, block_horizon).await
+    }
+
+    async fn estimate_fee_asset_gas_price(&self, asset_id: AssetId, horizon: u32) -> Result<u64> {
+        let gas_price = self
+            .0
+            .estimate_fee_asset_gas_price(asset_id, horizon)
+            .await?;
+        Ok(10 * gas_price)
+    }
+
+    async fn consensus_parameters(&self) -> Result<ConsensusParameters> {
+        DryRunner::consensus_parameters(&self.0).await
+    }
+
+    async fn estimate_predicates(
+        &self,
+        tx: &FuelTransaction,
+        version: Option<u32>,
+    ) -> Result<FuelTransaction> {
+        DryRunner::estimate_predicates(&self.0, tx, version).await
+    }
+}
+
+#[tokio::test]
+async fn a_price_change_after_funding_does_not_raise_the_fee() -> Result<()> {
+    let signer = PrivateKeySigner::random(&mut rand::thread_rng());
+    let coins = setup_single_asset_coins(signer.address(), FEE_ASSET, 1, 1_000);
+    let provider = setup_provider(coins, 10_000_000, true).await?;
+    let wallet = Wallet::new(signer, provider.clone());
+
+    let mut tb = ScriptTransactionBuilder::default().with_tx_policies(fee_asset_policies());
+    wallet.add_witnesses(&mut tb)?;
+    wallet.adjust_for_fee(&mut tb, 0).await?;
+    let tx = tb.build(RaisedPrice(provider.clone())).await?;
+    assert!(tx.max_fee().unwrap() <= 1_000);
+    provider
+        .send_transaction_and_await_commit(tx)
+        .await?
+        .check(None)?;
 
     Ok(())
 }

@@ -144,6 +144,9 @@ pub trait ViewOnlyAccount: Send + Sync {
 
         // The change output selects the fee asset, so it has to be there for the fee estimation.
         add_change_if_needed(tb, self.address(), fee_asset_id);
+        if tb.max_fee().is_none() {
+            tb.update_fee_asset_gas_price(provider).await?;
+        }
 
         let max_inputs = usize::from(consensus_parameters.tx_params().max_inputs());
         loop {
@@ -333,7 +336,6 @@ pub trait Account: ViewOnlyAccount {
 
         let mut tb = ScriptTransactionBuilder::prepare_message_to_output(
             to,
-            self.address(),
             amount,
             inputs,
             tx_policies,
@@ -403,10 +405,6 @@ mod tests {
         }
 
         async fn estimate_gas_price(&self, _block_header: u32) -> Result<u64> {
-            Ok(0)
-        }
-
-        async fn estimate_fee_asset_gas_price(&self, _: AssetId, _: u32) -> Result<u64> {
             Ok(0)
         }
 

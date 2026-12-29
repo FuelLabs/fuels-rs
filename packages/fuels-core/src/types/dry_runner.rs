@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use async_trait::async_trait;
 use fuel_tx::{AssetId, ConsensusParameters, Transaction as FuelTransaction};
 
-use crate::types::errors::Result;
+use crate::types::errors::{Result, error};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DryRun {
@@ -29,8 +29,13 @@ pub trait DryRunner: Send + Sync {
     async fn estimate_fee_asset_gas_price(
         &self,
         asset_id: AssetId,
-        block_horizon: u32,
-    ) -> Result<u64>;
+        _block_horizon: u32,
+    ) -> Result<u64> {
+        Err(error!(
+            Other,
+            "this dry runner can't quote a gas price for the fee asset `{asset_id}`"
+        ))
+    }
     async fn consensus_parameters(&self) -> Result<ConsensusParameters>;
     async fn estimate_predicates(
         &self,
