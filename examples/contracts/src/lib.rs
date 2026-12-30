@@ -1262,4 +1262,81 @@ mod tests {
         // ANCHOR_END: decoding_script_transactions
         Ok(())
     }
+
+    #[tokio::test]
+    async fn decode_logs_on_revert() -> Result<()> {
+        use fuels::prelude::*;
+
+        setup_program_test!(
+            Wallets("wallet"),
+            Abigen(Contract(
+                name = "MyContract",
+                project = "e2e/sway/logs/contract_revert_logs"
+            )),
+            Deploy(
+                name = "contract_instance",
+                contract = "MyContract",
+                wallet = "wallet"
+            ),
+        );
+
+        let mut decoded_failure = false;
+
+        // ANCHOR: decode_logs_on_revert
+        use fuels::types::errors::transaction::Reason;
+
+        let call = contract_instance.methods().require_with_additional_logs();
+
+        // Keep the call's decoder, which includes any external contracts
+        // added with `with_contracts()`.
+        let log_decoder = call.log_decoder.clone();
+
+        match call.call().await {
+            Ok(_) => {}
+            Err(Error::Transaction(Reason::Failure { receipts, .. })) => {
+                // Decode all logs as strings.
+                let logs = log_decoder.decode_logs(&receipts);
+                for log in &logs.results {
+                    match log {
+                        Ok(log) => eprintln!("{log}"),
+                        Err(error) => eprintln!("Failed to decode log: {error}"),
+                    }
+                }
+
+                // Decode only the logs of a specific type.
+                let numbers = log_decoder.decode_logs_with_type::<u64>(&receipts)?;
+
+                assert_eq!(
+                    logs.filter_succeeded(),
+                    vec!["42", "SizedAsciiString { data: \"fuel\" }", "64"]
+                );
+                assert_eq!(numbers, vec![42, 64]);
+                // ANCHOR_END: decode_logs_on_revert
+                decoded_failure = true;
+                // ANCHOR: decode_logs_on_revert_end
+            }
+            Err(error) => return Err(error),
+        }
+        // ANCHOR_END: decode_logs_on_revert_end
+
+        assert!(decoded_failure);
+
+        let mut simulated_call = contract_instance.methods().require_with_additional_logs();
+        let error = simulated_call
+            .simulate(Execution::realistic())
+            .await
+            .expect_err("should return a revert error");
+        let Error::Transaction(Reason::Failure { receipts, .. }) = error else {
+            panic!("expected a transaction failure");
+        };
+        assert_eq!(
+            simulated_call
+                .log_decoder
+                .decode_logs(&receipts)
+                .filter_succeeded(),
+            vec!["42", "SizedAsciiString { data: \"fuel\" }", "64"]
+        );
+
+        Ok(())
+    }
 }

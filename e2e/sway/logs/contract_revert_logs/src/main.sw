@@ -56,12 +56,13 @@ impl TestContract for Contract {
         require(false, test_deeply_nested_generic);
     }
 
+    // ANCHOR: require_with_additional_logs
     fn require_with_additional_logs() {
         log(42);
         log(__to_str_array("fuel"));
         require(false, 64);
     }
-
+    // ANCHOR_END: require_with_additional_logs
     fn rev_w_log_primitive() {
         revert_with_log(42);
     }
