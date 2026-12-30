@@ -217,6 +217,12 @@ impl TxPolicies {
         self.max_fee = None;
         self
     }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn without_max_fee(mut self) -> Self {
+        self.max_fee = None;
+        self
+    }
 }
 
 use fuel_tx::field::{BytecodeWitnessIndex, Salt, StorageSlots};

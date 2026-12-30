@@ -258,6 +258,12 @@ macro_rules! impl_tx_builder_trait {
                     .witnesses_mut()
                     .extend(repeat(witness).take(num_witnesses));
 
+                // The build estimates the exact fee only when no max fee is set.
+                if !pays_in_base_asset {
+                    fee_estimation_tb.tx_policies =
+                        fee_estimation_tb.tx_policies.without_max_fee();
+                }
+
                 // Temporarily enable burning to avoid errors when calculating the fee.
                 let fee_estimation_tb = fee_estimation_tb.enable_burn(true);
 
@@ -268,9 +274,7 @@ macro_rules! impl_tx_builder_trait {
                 .await?;
 
                 // The build already set the max fee, with the signatures included.
-                if let (false, None, Some(max_fee)) =
-                    (pays_in_base_asset, self.tx_policies.max_fee(), tx.max_fee())
-                {
+                if let (false, Some(max_fee)) = (pays_in_base_asset, tx.max_fee()) {
                     return Ok(max_fee);
                 }
 
@@ -630,7 +634,8 @@ pub struct ScriptTransactionBuilder {
     unresolved_witness_indexes: UnresolvedWitnessIndexes,
     unresolved_signers: Vec<Arc<dyn Signer + Send + Sync>>,
     enable_burn: bool,
-    fee_asset_gas_price: Option<(AssetId, u64)>,
+    /// The fee asset and block horizon of the saved gas price, and the price.
+    fee_asset_gas_price: Option<(AssetId, u32, u64)>,
 }
 
 impl Default for ScriptTransactionBuilder {
@@ -781,15 +786,13 @@ impl_tx_builder_trait!(
     ScriptTransaction,
     async fn update_fee_asset_gas_price(&mut self, provider: impl DryRunner) -> Result<()> {
         let base_asset_id = *provider.consensus_parameters().await?.base_asset_id();
+        let block_horizon = self.gas_price_estimation_block_horizon;
         self.fee_asset_gas_price = match self.fee_asset().filter(|asset| *asset != base_asset_id) {
             Some(fee_asset) => {
                 let gas_price = provider
-                    .estimate_fee_asset_gas_price(
-                        fee_asset,
-                        self.gas_price_estimation_block_horizon,
-                    )
+                    .estimate_fee_asset_gas_price(fee_asset, block_horizon)
                     .await?;
-                Some((fee_asset, gas_price))
+                Some((fee_asset, block_horizon, gas_price))
             }
             None => None,
         };
@@ -871,8 +874,11 @@ impl ScriptTransactionBuilder {
                 self.is_using_predicates(),
                 self.max_fee_estimation_tolerance,
                 self.fee_asset_gas_price
-                    .filter(|(asset_id, _)| Some(*asset_id) == self.fee_asset())
-                    .map(|(_, gas_price)| gas_price),
+                    .filter(|(asset_id, block_horizon, _)| {
+                        Some(*asset_id) == self.fee_asset()
+                            && *block_horizon == self.gas_price_estimation_block_horizon
+                    })
+                    .map(|(_, _, gas_price)| gas_price),
             )
             .await?;
         }
@@ -1962,7 +1968,13 @@ mod tests {
         assert_eq!(tb.estimate_max_fee(&raised).await?, max_fee);
         assert_eq!(tb.clone().build(&raised).await?.max_fee(), Some(max_fee));
 
-        // The price of one asset doesn't apply to another.
+        // The price only applies to the same asset and block horizon.
+        let tx = tb
+            .clone()
+            .with_estimation_horizon(99)
+            .build(&raised)
+            .await?;
+        assert_eq!(tx.max_fee(), Some(raised_max_fee));
         let tx = tb
             .clone()
             .with_tx_policies(TxPolicies::default().with_fee_asset(other_asset))
@@ -1978,14 +1990,24 @@ mod tests {
 
     #[tokio::test]
     async fn estimate_ignores_the_max_fee_policy() -> Result<()> {
-        let provider = MockDryRunner::default();
-        let tb = fee_asset_script_tb(vec![Output::change(Address::default(), 0, FEE_ASSET)]);
-        let policies = TxPolicies::default().with_max_fee(u64::MAX);
+        let provider = MockDryRunner {
+            fee_asset_gas_price: 1_000_000_000,
+            ..Default::default()
+        };
+        let mut tb = fee_asset_script_tb(vec![Output::change(Address::default(), 0, FEE_ASSET)])
+            .with_inputs(given_inputs(3));
+        tb.add_signer(MockSigner::default())?;
 
-        for tx_policies in [policies, policies.with_fee_asset(FEE_ASSET)] {
-            let tb = tb.clone().with_tx_policies(tx_policies);
-            assert!(tb.estimate_max_fee(&provider).await? < u64::MAX);
-            assert_eq!(tb.max_fee(), Some(u64::MAX));
+        let policies = TxPolicies::default().with_tip(10);
+        for policies in [policies, policies.with_fee_asset(FEE_ASSET)] {
+            let estimate = tb
+                .clone()
+                .with_tx_policies(policies)
+                .estimate_max_fee(&provider)
+                .await?;
+            let capped_tb = tb.clone().with_tx_policies(policies.with_max_fee(u64::MAX));
+            assert_eq!(capped_tb.estimate_max_fee(&provider).await?, estimate);
+            assert_eq!(capped_tb.max_fee(), Some(u64::MAX));
         }
 
         Ok(())
