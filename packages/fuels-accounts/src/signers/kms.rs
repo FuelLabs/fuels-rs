@@ -20,7 +20,7 @@ mod signature_utils {
         let signature = K256Signature::from_der(signature_der)
             .map_err(|_| Error::Other(format!("{error_prefix}: Invalid DER signature")))?;
 
-        let normalized_sig = signature.normalize_s().unwrap_or(signature);
+        let normalized_sig = signature.normalize_s();
 
         let recovery_id =
             determine_recovery_id(&normalized_sig, message, expected_pubkey, error_prefix)?;

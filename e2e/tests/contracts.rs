@@ -2661,7 +2661,7 @@ async fn adjust_for_fee_errors() -> Result<()> {
 
     assert!(
         matches!(err, Error::Provider(s) if s.contains("failed to adjust inputs to cover for missing \
-                base asset: failed to get base asset \
+                fee asset: failed to get fee asset \
                 (0000000000000000000000000000000000000000000000000000000000000000) inputs with amount:"))
     );
 
