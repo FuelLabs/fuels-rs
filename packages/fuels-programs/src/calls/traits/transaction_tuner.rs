@@ -3,7 +3,9 @@ use crate::{
     DEFAULT_MAX_FEE_ESTIMATION_TOLERANCE,
     calls::{
         ContractCall, ScriptCall,
-        utils::{build_with_tb, sealed, transaction_builder_from_contract_calls},
+        utils::{
+            build_with_tb, coin_outputs_amount, sealed, transaction_builder_from_contract_calls,
+        },
     },
 };
 use fuel_tx::ConsensusParameters;
@@ -104,10 +106,15 @@ impl TransactionTuner for ScriptCall {
         account: &T,
     ) -> Result<ScriptTransaction> {
         account.add_witnesses(&mut tb)?;
+        let consensus_parameters = account.try_provider()?.consensus_parameters().await?;
+        let fee_asset_id = tb
+            .fee_asset()
+            .unwrap_or(*consensus_parameters.base_asset_id());
+        let used_fee_asset_amount = coin_outputs_amount(&self.outputs, fee_asset_id);
         account
-            .adjust_for_fee(&mut tb, 0)
+            .adjust_for_fee(&mut tb, used_fee_asset_amount)
             .await
-            .context("failed to adjust inputs to cover for missing base asset")?;
+            .context("failed to adjust inputs to cover for missing fee asset")?;
 
         tb.build(account.try_provider()?).await
     }

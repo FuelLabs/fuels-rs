@@ -13,6 +13,7 @@ publish = false
 build = "build.rs"
 
 [dev-dependencies]
+async-trait = { workspace = true }
 # used in test assertions
 chrono = { workspace = true }
 rand = { workspace = true }
