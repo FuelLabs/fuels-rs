@@ -830,7 +830,7 @@ coins and coin amount</p>
 </blockquote>
 <h2 id="setting-up-assets"><a class="header" href="#setting-up-assets">Setting up assets</a></h2>
 <p>The Fuel blockchain holds many different assets; you can create your asset with its unique <code>AssetId</code> or create random assets for testing purposes.</p>
-<p>You can use only one asset to pay for transaction fees and gas: the base asset, whose <code>AssetId</code> is <code>0x000...0</code>, a 32-byte zeroed value.</p>
+<p>Transaction fees and gas are paid with the base asset by default, whose <code>AssetId</code> is <code>0x000...0</code>, a 32-byte zeroed value.</p>
 <p>For testing purposes, you can configure coins and amounts for assets. You can use <code>setup_multiple_assets_coins</code>:</p>
 <pre><code class="language-rust ignore">        use fuels::prelude::*;
         let signer = PrivateKeySigner::random(&amp;mut thread_rng());
@@ -1840,6 +1840,7 @@ half-word   byte   op                raw           notes
     max_fee: Option&lt;u64&gt;,
     script_gas_limit: Option&lt;u64&gt;,
     owner: Option&lt;u64&gt;,
+    fee_asset: Option&lt;AssetId&gt;,
 }
 </code></pre>
 <p>Where:</p>
@@ -1850,6 +1851,7 @@ half-word   byte   op                raw           notes
 <li><strong>Expiration</strong> - Block after which the transaction cannot be included.</li>
 <li><strong>Max Fee</strong> - The maximum fee payable by this transaction.</li>
 <li><strong>Script Gas Limit</strong> - The maximum amount of gas the transaction may consume for executing its script code.</li>
+<li><strong>Fee Asset</strong> - The asset that pays the transaction fee. Defaults to the base asset. The tip and max fee are in the smallest units of this asset.</li>
 </ol>
 <p>When the <strong>Script Gas Limit</strong> is not set, the Rust SDK will estimate the consumed gas in the background and set it as the limit.</p>
 <p>If the <strong>Witness Limit</strong> is not set, the SDK will set it to the size of all witnesses and signatures defined in the transaction builder.</p>
@@ -1880,6 +1882,13 @@ half-word   byte   op                raw           notes
             .call()
             .await?;
 </code></pre>
+<p>To pay the fee in an asset other than the base asset, set it with <code>with_fee_asset</code>:</p>
+<pre><code class="language-rust ignore">    let tx_policies = TxPolicies::default()
+        .with_fee_asset(FEE_ASSET)
+        .with_tip(tip);
+    let response = wallet.transfer(to, amount, FEE_ASSET, tx_policies).await?;
+</code></pre>
+<p>Only script transactions, such as transfers, contract calls and scripts, support this. Deployments and blob uploads pay in the base asset. The node must have fee assets enabled and quote a gas price for the asset. <code>Provider::fee_asset_quotes</code> returns the quotes. The price can rise before the transaction is included, so set a higher <strong>Max Fee</strong> if you need more room.</p>
 <p>As you might have noticed, <code>TxPolicies</code> can also be specified when deploying contracts or transferring assets by passing it to the respective methods.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="call-parameters"><a class="header" href="#call-parameters">Call parameters</a></h1>
 <!-- This section should explain what the call params are and how to configure them -->
@@ -2115,7 +2124,7 @@ let is_error = response.is_err();
 <div style="break-before: page; page-break-before: always;"></div><h1 id="simulating-calls"><a class="header" href="#simulating-calls">Simulating calls</a></h1>
 <p>Sometimes you want to simulate a call to a contract without changing the state of the blockchain. This can be achieved by calling <code>.simulate</code> instead of <code>.call</code> and passing in the desired execution context:</p>
 <ul>
-<li><code>.simulate(Execution::realistic())</code> simulates the transaction in a manner that closely resembles a real call. You need a wallet with base assets to cover the transaction cost, even though no funds will be consumed. This is useful for validating that a real call would succeed if made at that moment. It allows you to debug issues with your contract without spending gas.</li>
+<li><code>.simulate(Execution::realistic())</code> simulates the transaction in a manner that closely resembles a real call. You need a wallet that can cover the transaction cost in the base asset, or in the fee asset set in the transaction policies, even though no funds will be consumed. This is useful for validating that a real call would succeed if made at that moment. It allows you to debug issues with your contract without spending gas.</li>
 </ul>
 <pre><code class="language-rust ignore">        // you would mint 100 coins if the transaction wasn't simulated
         let counter = contract_methods
@@ -2234,6 +2243,8 @@ let is_error = response.is_err();
 <div style="break-before: page; page-break-before: always;"></div><h1 id="estimating-contract-call-cost"><a class="header" href="#estimating-contract-call-cost">Estimating contract call cost</a></h1>
 <p>With the function <code>estimate_transaction_cost(tolerance: Option&lt;f64&gt;, block_horizon: Option&lt;u32&gt;)</code> provided by <code>CallHandler</code>, you can get a cost estimation for a specific call. The return type, <code>TransactionCost</code>, is a struct that contains relevant information for the estimation:</p>
 <pre><code class="language-rust ignore">pub struct TransactionCost {
+    /// Asset that pays the fee. `gas_price` and `total_fee` are in its smallest units.
+    pub fee_asset_id: AssetId,
     pub gas_price: u64,
     pub metered_bytes_size: u64,
     pub total_fee: u64,
@@ -2887,7 +2898,7 @@ from subsequent callers.</p>
 <blockquote>
 <p><strong>Note</strong> The signature is not created until the transaction is finalized with <code>build(&amp;provider)</code></p>
 </blockquote>
-<p>We need to do one more thing before we stop thinking about transaction inputs. Executing the transaction also incurs a fee that is paid with the base asset. Our base asset inputs need to be large enough so that the total amount covers the transaction fee and any other operations we are doing. The <code>ViewOnlyAccount</code> trait lets us use <code>adjust_for_fee()</code> for adjusting the transaction inputs if needed to cover the fee. The second argument to <code>adjust_for_fee()</code> is the total amount of the base asset that we expect our transaction to spend regardless of fees. In our case, this is the <strong>ask_amount</strong> we are transferring to the predicate.</p>
+<p>We need to do one more thing before we stop thinking about transaction inputs. Executing the transaction also incurs a fee that is paid with the base asset, unless the transaction policies set another fee asset. Our base asset inputs need to be large enough so that the total amount covers the transaction fee and any other operations we are doing. The <code>ViewOnlyAccount</code> trait lets us use <code>adjust_for_fee()</code> for adjusting the transaction inputs if needed to cover the fee. The second argument to <code>adjust_for_fee()</code> is the total amount of the fee asset that we expect our transaction to spend regardless of fees. In our case, this is the <strong>ask_amount</strong> we are transferring to the predicate.</p>
 <pre><code class="language-rust ignore">        hot_wallet.adjust_for_fee(&amp;mut tb, 100).await?;
 </code></pre>
 <blockquote>

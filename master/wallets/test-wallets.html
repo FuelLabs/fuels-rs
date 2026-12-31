@@ -239,7 +239,7 @@ coins and coin amount</p>
 </blockquote>
 <h2 id="setting-up-assets"><a class="header" href="#setting-up-assets">Setting up assets</a></h2>
 <p>The Fuel blockchain holds many different assets; you can create your asset with its unique <code>AssetId</code> or create random assets for testing purposes.</p>
-<p>You can use only one asset to pay for transaction fees and gas: the base asset, whose <code>AssetId</code> is <code>0x000...0</code>, a 32-byte zeroed value.</p>
+<p>Transaction fees and gas are paid with the base asset by default, whose <code>AssetId</code> is <code>0x000...0</code>, a 32-byte zeroed value.</p>
 <p>For testing purposes, you can configure coins and amounts for assets. You can use <code>setup_multiple_assets_coins</code>:</p>
 <pre><code class="language-rust ignore">        use fuels::prelude::*;
         let signer = PrivateKeySigner::random(&amp;mut thread_rng());

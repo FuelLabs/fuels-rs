@@ -140,6 +140,8 @@
                         <h1 id="estimating-contract-call-cost"><a class="header" href="#estimating-contract-call-cost">Estimating contract call cost</a></h1>
 <p>With the function <code>estimate_transaction_cost(tolerance: Option&lt;f64&gt;, block_horizon: Option&lt;u32&gt;)</code> provided by <code>CallHandler</code>, you can get a cost estimation for a specific call. The return type, <code>TransactionCost</code>, is a struct that contains relevant information for the estimation:</p>
 <pre><code class="language-rust ignore">pub struct TransactionCost {
+    /// Asset that pays the fee. `gas_price` and `total_fee` are in its smallest units.
+    pub fee_asset_id: AssetId,
     pub gas_price: u64,
     pub metered_bytes_size: u64,
     pub total_fee: u64,

@@ -149,6 +149,7 @@
     max_fee: Option&lt;u64&gt;,
     script_gas_limit: Option&lt;u64&gt;,
     owner: Option&lt;u64&gt;,
+    fee_asset: Option&lt;AssetId&gt;,
 }
 </code></pre>
 <p>Where:</p>
@@ -159,6 +160,7 @@
 <li><strong>Expiration</strong> - Block after which the transaction cannot be included.</li>
 <li><strong>Max Fee</strong> - The maximum fee payable by this transaction.</li>
 <li><strong>Script Gas Limit</strong> - The maximum amount of gas the transaction may consume for executing its script code.</li>
+<li><strong>Fee Asset</strong> - The asset that pays the transaction fee. Defaults to the base asset. The tip and max fee are in the smallest units of this asset.</li>
 </ol>
 <p>When the <strong>Script Gas Limit</strong> is not set, the Rust SDK will estimate the consumed gas in the background and set it as the limit.</p>
 <p>If the <strong>Witness Limit</strong> is not set, the SDK will set it to the size of all witnesses and signatures defined in the transaction builder.</p>
@@ -189,6 +191,13 @@
             .call()
             .await?;
 </code></pre>
+<p>To pay the fee in an asset other than the base asset, set it with <code>with_fee_asset</code>:</p>
+<pre><code class="language-rust ignore">    let tx_policies = TxPolicies::default()
+        .with_fee_asset(FEE_ASSET)
+        .with_tip(tip);
+    let response = wallet.transfer(to, amount, FEE_ASSET, tx_policies).await?;
+</code></pre>
+<p>Only script transactions, such as transfers, contract calls and scripts, support this. Deployments and blob uploads pay in the base asset. The node must have fee assets enabled and quote a gas price for the asset. <code>Provider::fee_asset_quotes</code> returns the quotes. The price can rise before the transaction is included, so set a higher <strong>Max Fee</strong> if you need more room.</p>
 <p>As you might have noticed, <code>TxPolicies</code> can also be specified when deploying contracts or transferring assets by passing it to the respective methods.</p>
 
                     </main>
