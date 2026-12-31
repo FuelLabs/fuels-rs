@@ -7,6 +7,7 @@ use fuel_core_client::client::{
     FuelClient,
     pagination::{PaginatedResult, PaginationRequest},
     schema::contract::ContractByIdArgs,
+    schema::gas_price::FeeAssetQuote,
     types::{
         Balance, Blob, Block, ChainInfo, Coin, CoinType, ContractBalance, Message, MessageProof,
         NodeInfo, TransactionResponse, TransactionStatus,
@@ -203,6 +204,11 @@ impl RetryableClient {
         self.wrap(|| self.client.estimate_gas_price(block_horizon))
             .await
             .map(Into::into)
+    }
+
+    pub async fn fee_asset_quotes(&self, block_horizon: u32) -> RequestResult<Vec<FeeAssetQuote>> {
+        self.wrap(|| self.client.fee_asset_quotes(block_horizon))
+            .await
     }
 
     pub async fn estimate_predicates(&self, tx: &Transaction) -> RequestResult<Transaction> {

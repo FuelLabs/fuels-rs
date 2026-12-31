@@ -1,9 +1,9 @@
 use std::fmt::Debug;
 
 use async_trait::async_trait;
-use fuel_tx::{ConsensusParameters, Transaction as FuelTransaction};
+use fuel_tx::{AssetId, ConsensusParameters, Transaction as FuelTransaction};
 
-use crate::types::errors::Result;
+use crate::types::errors::{Result, error};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DryRun {
@@ -25,6 +25,17 @@ impl DryRun {
 pub trait DryRunner: Send + Sync {
     async fn dry_run(&self, tx: FuelTransaction) -> Result<DryRun>;
     async fn estimate_gas_price(&self, block_horizon: u32) -> Result<u64>;
+    /// Gas price in the smallest units of `asset_id`, which is not the base asset.
+    async fn estimate_fee_asset_gas_price(
+        &self,
+        asset_id: AssetId,
+        _block_horizon: u32,
+    ) -> Result<u64> {
+        Err(error!(
+            Other,
+            "this dry runner can't quote a gas price for the fee asset `{asset_id}`"
+        ))
+    }
     async fn consensus_parameters(&self) -> Result<ConsensusParameters>;
     async fn estimate_predicates(
         &self,
@@ -42,6 +53,16 @@ impl<T: DryRunner> DryRunner for &T {
 
     async fn estimate_gas_price(&self, block_horizon: u32) -> Result<u64> {
         (*self).estimate_gas_price(block_horizon).await
+    }
+
+    async fn estimate_fee_asset_gas_price(
+        &self,
+        asset_id: AssetId,
+        block_horizon: u32,
+    ) -> Result<u64> {
+        (*self)
+            .estimate_fee_asset_gas_price(asset_id, block_horizon)
+            .await
     }
 
     async fn consensus_parameters(&self) -> Result<ConsensusParameters> {
