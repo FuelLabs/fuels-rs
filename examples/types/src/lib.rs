@@ -223,4 +223,40 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn bytes64() -> Result<()> {
+        // ANCHOR: bytes64
+        use std::str::FromStr;
+
+        use fuels::types::Bytes64;
+
+        // Zeroed Bytes64
+        let bytes = Bytes64::zeroed();
+
+        // Grab the inner `[u8; 64]` from
+        // `Bytes64` by dereferencing (i.e. `*`) it.
+        assert_eq!([0u8; 64], *bytes);
+
+        // From a `[u8; 64]`.
+        let my_slice = [1u8; 64];
+        let bytes = Bytes64::new(my_slice);
+        assert_eq!([1u8; 64], *bytes);
+
+        // From a hex string.
+        let hex_str = "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+        let bytes = Bytes64::from_str(hex_str)?;
+        assert_eq!([0u8; 64], *bytes);
+        // ANCHOR_END: bytes64
+
+        // ANCHOR: bytes64_format
+        let bytes64_string = bytes.to_string();
+        let bytes64_hex_string = format!("{bytes:#x}");
+        // ANCHOR_END: bytes64_format
+
+        assert_eq!(hex_str[2..], bytes64_string);
+        assert_eq!(hex_str, bytes64_hex_string);
+
+        Ok(())
+    }
 }

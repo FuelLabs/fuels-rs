@@ -52,6 +52,7 @@
   - [Custom contract and script calls](./custom-transactions/custom-calls.md)
 - [Types](./types/index.md)
   - [`Bytes32`](./types/bytes32.md)
+  - [`Bytes64`](./types/bytes64.md)
   - [`Address`](./types/address.md)
   - [`ContractId`](./types/contract-id.md)
   - [`AssetId`](./types/asset-id.md)
