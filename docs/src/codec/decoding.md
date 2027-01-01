@@ -18,6 +18,16 @@ If the type came from [`abigen!`](../abigen/index.md) (or uses the [`::fuels::ma
 
 Under the hood, [`try_from_bytes`](https://docs.rs/fuels/latest/fuels/core/codec/fn.try_from_bytes.html) is being called, which does what the preceding example did.
 
+## Decoding as a debug string
+
+If you only need a human-readable representation of the encoded data, [`ABIDecoder::decode_as_debug_str`](https://docs.rs/fuels/latest/fuels/core/codec/struct.ABIDecoder.html#method.decode_as_debug_str) decodes the bytes according to a given [`ParamType`](https://docs.rs/fuels/latest/fuels/types/param_types/enum.ParamType.html) and returns the result as a debug string, without converting it into a Rust type:
+
+```rust,ignore
+{{#include ../../../examples/codec/src/lib.rs:decoding_as_debug_str}}
+```
+
+To decode several consecutive values at once, use [`ABIDecoder::decode_multiple_as_debug_str`](https://docs.rs/fuels/latest/fuels/core/codec/struct.ABIDecoder.html#method.decode_multiple_as_debug_str), which takes a slice of `ParamType`s and returns one debug string per value.
+
 ## Configuring the decoder
 
 The decoder can be configured to limit its resource expenditure:
