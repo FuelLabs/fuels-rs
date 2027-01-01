@@ -577,9 +577,24 @@ pub(crate) fn estimate_max_fee_w_tolerance<T: Chargeable>(
         ),
     )?;
 
-    let max_fee_w_tolerance = tx_fee.max_fee() as f64 * (1.0 + f64::from(tolerance));
+    let max_fee = tx_fee.max_fee();
 
-    Ok(max_fee_w_tolerance.ceil() as u64)
+    // `f64` cannot represent every `u64` exactly: above `2^53` it rounds to the
+    // nearest even integer, which can round the fee down. Keep the exact integer
+    // fee when no tolerance is applied.
+    if tolerance == 0.0 {
+        return Ok(max_fee);
+    }
+
+    let max_fee_w_tolerance = (max_fee as f64 * (1.0 + f64::from(tolerance))).ceil() as u64;
+
+    // A non-negative tolerance must never estimate less than the fee the
+    // transaction needs, even if the `f64` arithmetic above rounded down.
+    if tolerance > 0.0 {
+        Ok(max_fee_w_tolerance.max(max_fee))
+    } else {
+        Ok(max_fee_w_tolerance)
+    }
 }
 
 impl Debug for dyn Signer + Send + Sync {
@@ -2008,6 +2023,61 @@ mod tests {
             let capped_tb = tb.clone().with_tx_policies(policies.with_max_fee(u64::MAX));
             assert_eq!(capped_tb.estimate_max_fee(&provider).await?, estimate);
             assert_eq!(capped_tb.max_fee(), Some(u64::MAX));
+        }
+
+        Ok(())
+    }
+
+    fn script_tx_with_tip(tip: u64) -> Script {
+        let mut tx = Script::default();
+        tx.policies_mut().set(PolicyType::Tip, Some(tip));
+        tx
+    }
+
+    #[test]
+    fn max_fee_tolerance_keeps_exact_fee_above_f64_precision() -> Result<()> {
+        let consensus_parameters = ConsensusParameters::standard();
+        let gas_price = 1;
+        // With the standard gas price factor the gas charge is 1, so a tip of
+        // `2^53` gives a max fee of `2^53 + 1`, which is not representable as `f64`.
+        let tx = script_tx_with_tip(1 << 53);
+
+        let max_fee = TransactionFee::checked_from_tx(
+            consensus_parameters.gas_costs(),
+            consensus_parameters.fee_params(),
+            &tx,
+            gas_price,
+        )
+        .expect("fee calculation should not overflow")
+        .max_fee();
+        assert_eq!(max_fee, (1 << 53) + 1);
+
+        let max_fee_with_zero_tolerance =
+            estimate_max_fee_w_tolerance(tx.clone(), 0.0, gas_price, &consensus_parameters)?;
+        assert_eq!(max_fee_with_zero_tolerance, max_fee);
+
+        for tolerance in [
+            0.0,
+            f32::MIN_POSITIVE,
+            f32::EPSILON,
+            0.001,
+            0.1,
+            0.5,
+            1.0,
+            2.0,
+            100.0,
+            f32::MAX,
+        ] {
+            let max_fee_with_tolerance = estimate_max_fee_w_tolerance(
+                tx.clone(),
+                tolerance,
+                gas_price,
+                &consensus_parameters,
+            )?;
+            assert!(
+                max_fee_with_tolerance >= max_fee,
+                "tolerance {tolerance} lowered the max fee from {max_fee} to {max_fee_with_tolerance}"
+            );
         }
 
         Ok(())
